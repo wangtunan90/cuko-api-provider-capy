@@ -24,6 +24,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { DATA_DIR, loadConfig, saveConfig } from './config.js'
+import { info, warn } from './log.js'
 
 export const TUNNEL_URL = 'wss://device-tunnel-production.cloud.capy.ai/tunnel'
 export const DEVICE_FILE = path.join(DATA_DIR, 'device.json')
@@ -140,10 +141,11 @@ export function startTunnel(info, hooks = {}) {
         return
       }
       if (frame.type === 'session-config') {
+        info('device', '收到 session-config backingId=' + frame.backingId)
         // 收到配置后必须声明就绪，服务端才把设备标记为 connected
         clearTimeout(readyTimer)
         readyTimer = setTimeout(() => {
-          try { ws.send(JSON.stringify({ type: 'ready' })); onStatus?.('ready') } catch {}
+          try { ws.send(JSON.stringify({ type: 'ready' })); onStatus?.('ready'); info('device', '已发送 ready') } catch {}
         }, READY_DELAY_MS)
       }
     })
@@ -152,6 +154,7 @@ export function startTunnel(info, hooks = {}) {
     ws.addEventListener('close', (event) => {
       clearTimeout(failTimer)
       clearTimeout(readyTimer)
+      info('device', '隧道关闭 code=' + event.code + ' reason=' + JSON.stringify(String(event.reason ?? '')))
       if (stopped) { resolveClosed('stopped'); return }
       const reason = CLOSE_REASON[event.code] ?? ('code:' + event.code)
       onStatus?.('closed', reason)

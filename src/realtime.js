@@ -19,6 +19,8 @@
  * @module src/realtime
  */
 
+import { info, warn } from './log.js'
+
 const WS_URL = 'wss://realtime-production.cloud.capy.ai/realtime'
 const AUTH_DELAY_MS = 400
 

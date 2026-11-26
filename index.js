@@ -28,6 +28,7 @@ import { runTurn } from './src/turn.js'
 import { runTurnRealtime } from './src/realtime.js'
 import { capyExePath, isCapyInstalled, launchCapy, localCredentialInfo } from './src/account.js'
 import { readDevice, enrollDevice, startTunnel, writeDevice } from './src/device.js'
+import { info, warn as warnLog, error as errorLog } from './src/log.js'
 import { DEBUG_PORT, SIGN_IN_URL, launchChrome, readCookies, pickClerkCookies, saveCredential } from './src/browser-login.js'
 
 const VERSION = '0.1.0'
@@ -284,6 +285,7 @@ async function handleResponses(req, res) {
     return sendJson(res, 429, { code: 'rate_limit_exceeded', message: '这个会话还在处理上一条消息' })
   }
   locks.add(jamId)
+  info('turn', '开始 jam=' + jamId.slice(0, 18) + ' model=' + modelCfg.id + ' compress=' + isCompress + ' 建会话即发=' + messageSentOnCreate + ' 入参=' + text.length + '字')
 
   /** 模型与思考强度逐条消息下发，这是「一个账号多模型」的关键。 */
   const attempt = { modelId: modelCfg.id, ...(modelCfg.effort ? { reasoningMode: modelCfg.effort } : {}) }
@@ -333,7 +335,12 @@ async function handleResponses(req, res) {
       for await (const chunk of gen) {
         if (chunk.type === 'delta') { emitted = true; emit({ output: [chunk.text] }) }
         else if (chunk.type === 'think') emit({ think: chunk.text })
-        else if (chunk.type === 'done') { write('done', { finishReason: 'stop', usage: chunk.usage }); return { ok: true, emitted } }
+        else if (chunk.type === 'done') {
+          // output_tokens=0 且一个字都没吐，说明这轮实际上没产出，不能当成功收尾
+          if (!emitted) return { ok: false, emitted: false, empty: true, usage: chunk.usage }
+          write('done', { finishReason: 'stop', usage: chunk.usage })
+          return { ok: true, emitted }
+        }
         else if (chunk.type === 'error') return { ok: false, emitted, error: chunk.message }
         if (idleGiveUpMs > 0 && !emitted && Date.now() - t0 > idleGiveUpMs) return { ok: false, emitted, idle: true }
       }
@@ -353,9 +360,14 @@ async function handleResponses(req, res) {
       return
     }
 
-    console.warn('[capy] realtime 未产出内容，回退轮询：' + (first.error ?? 'idle'))
+    warnLog('turn', 'realtime 未产出内容，回退轮询 first=' + JSON.stringify({ error: first.error ?? null, idle: first.idle ?? false, empty: first.empty ?? false }))
     const polled = await consume(startPolling(), 0)
     if (polled.ok) return
+    if (polled.empty) {
+      errorLog('turn', '本轮无产出 jam=' + jamId.slice(0, 18) + ' usage=' + JSON.stringify(polled.usage ?? null))
+      write('error', { code: 'provider_unavailable', message: 'Capy 本轮没有返回任何内容（可能是设备掉线或模型拒绝），请重试' })
+      return
+    }
     if (polled.error) { write('error', { code: 'provider_unavailable', message: polled.error }); return }
     write('done', { finishReason: 'stop', usage: EMPTY_USAGE })
   } catch (e) {
