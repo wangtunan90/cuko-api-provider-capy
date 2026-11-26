@@ -114,6 +114,10 @@
   <!-- 步骤 5：配置 -->
   <div class="card" id="pane-5">
     <h2>第 5 步 · 在 Cuckoo 里接入</h2>
+    <div class="row" style="margin-bottom:14px">
+      <button id="btnConsole">完成，进入管理平台</button>
+      <span class="hint" style="margin:0">进去之后所有分区平铺，随时可以改模型和思考强度</span>
+    </div>
     <div class="hint" style="margin-top:0">
       打开 Cuckoo → 左下角 <b>设置</b> → 左侧 <b>Cuko API</b> → <b>+ 添加模型提供商</b>
     </div>
@@ -134,9 +138,6 @@
     </figure>
     <div class="hint" style="margin-top:14px">保存后回到主界面新开一个对话，选一个模型发一句话，就能看到流式回复。</div>
     <pre id="curl"></pre>
-    <div class="row" style="margin-top:16px">
-      <button id="btnConsole">完成，进入管理平台</button>
-    </div>
   </div>
 
   <div class="row" id="nav" style="margin-top:18px">
@@ -322,14 +323,18 @@ function exitConsole() {
   const steps = $('steps'); if (steps) steps.style.display = ''
   showStep(1)
 }
-$('btnConsole').onclick = enterConsole
+$('btnConsole').onclick = () => { localStorage.setItem(ONBOARDED_KEY, '1'); enterConsole() }
 $('btnMode').onclick = exitConsole
 $('btnPrev').onclick = () => { if (current > 1) showStep(current - 1) }
 $('btnNext').onclick = () => { if (blockedReason() === '' && current < 5) showStep(current + 1) }
 
 load()
 setInterval(() => { if (current <= 2 || document.body.classList.contains('console')) load() }, 8000)
-if (location.hash === '#console') setTimeout(enterConsole, 1200)
+const ONBOARDED_KEY = 'cuko-capy-onboarded'
+if (location.hash === '#console' || localStorage.getItem(ONBOARDED_KEY) === '1') {
+  setTimeout(enterConsole, 1200)
+}
+$('btnMode').addEventListener('click', () => { localStorage.removeItem(ONBOARDED_KEY) })
 </script>
 </body>
 </html>

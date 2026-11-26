@@ -301,7 +301,8 @@ async function handleResponses(req, res) {
 
   let firstFrame = true
   const emit = ({ output, think, force = false } = {}) => {
-    const data = { cuckSessionId, providerSessionId }
+    const data = { cuckSessionId }
+    // 只在第一帧带会话句柄：客户端本来就会记住，每帧重复只是浪费带宽
     if (firstFrame) { data.providerSessionId = providerSessionId; firstFrame = false }
     if (output !== undefined && output.length > 0) data.output = output
     if (think !== undefined && think.length > 0) data.think = think
@@ -317,30 +318,46 @@ async function handleResponses(req, res) {
 
   try {
     setSession(cuckSessionId, { providerSessionId, model })
-    const usePolling = messageSentOnCreate
-    const yieldFor = async (mode) => (mode === 'ws'
-      ? runTurnRealtime({ token: await currentToken(), orgId: runtime.orgId, jamId, send, text }, { timeoutMs: cfg.turnTimeoutMs, signal: abort.signal })
-      : runTurn(client(), jamId, text, { pollIntervalMs: cfg.pollIntervalMs, timeoutMs: cfg.turnTimeoutMs, signal: abort.signal, send, fromScratch: true }))
+    const startRealtime = async () => runTurnRealtime(
+      { token: await currentToken(), orgId: runtime.orgId, jamId, send, text },
+      { timeoutMs: cfg.turnTimeoutMs, signal: abort.signal },
+    )
+    const startPolling = () => runTurn(client(), jamId, text, {
+      pollIntervalMs: cfg.pollIntervalMs, timeoutMs: cfg.turnTimeoutMs, signal: abort.signal, send, fromScratch: true,
+    })
 
-    let emittedAny = false
-    for await (const chunk of await yieldFor(usePolling ? 'poll' : 'ws')) {
-      if (chunk.type === 'delta') { emittedAny = true; emit({ output: [chunk.text] }) }
-      else if (chunk.type === 'think') emit({ think: chunk.text })
-      else if (chunk.type === 'error') {
-        if (!emittedAny && !abort.signal.aborted) {
-          console.warn('[capy] WS 失败，回退轮询：' + chunk.message)
-          for await (const fb of await yieldFor('poll')) {
-            if (fb.type === 'delta') { emittedAny = true; emit({ output: [fb.text] }) }
-            else if (fb.type === 'think') emit({ think: fb.text })
-            else if (fb.type === 'error') { write('error', { code: 'provider_unavailable', message: fb.message }); return }
-            else if (fb.type === 'done') { write('done', { finishReason: 'stop', usage: fb.usage }); return }
-          }
-          return
-        }
-        write('error', { code: 'provider_unavailable', message: chunk.message })
-        return
-      } else if (chunk.type === 'done') { write('done', { finishReason: 'stop', usage: chunk.usage }); return }
+    /** 消费一条产出流，统一把增量写进 SSE。 */
+    const consume = async (gen, idleGiveUpMs = 0) => {
+      let emitted = false
+      const t0 = Date.now()
+      for await (const chunk of gen) {
+        if (chunk.type === 'delta') { emitted = true; emit({ output: [chunk.text] }) }
+        else if (chunk.type === 'think') emit({ think: chunk.text })
+        else if (chunk.type === 'done') { write('done', { finishReason: 'stop', usage: chunk.usage }); return { ok: true, emitted } }
+        else if (chunk.type === 'error') return { ok: false, emitted, error: chunk.message }
+        if (idleGiveUpMs > 0 && !emitted && Date.now() - t0 > idleGiveUpMs) return { ok: false, emitted, idle: true }
+      }
+      return { ok: false, emitted }
     }
+
+    const EMPTY_USAGE = { input_tokens: 0, output_tokens: 0, total_tokens: 0 }
+
+    // 新会话的消息在建会话时就发出去了，这里先抢 WS 拿增量；拿不到再退回轮询。
+    const first = await consume(await startRealtime(), messageSentOnCreate ? 8000 : 0)
+    if (first.ok) return
+    if (first.emitted) { write('done', { finishReason: 'stop', usage: EMPTY_USAGE }); return }
+
+    if (!messageSentOnCreate) {
+      // 续接时消息是 send 发出去的，退回轮询会重复发送，只能报错
+      write('error', { code: 'provider_unavailable', message: first.error ?? 'realtime 通道未产出内容' })
+      return
+    }
+
+    console.warn('[capy] realtime 未产出内容，回退轮询：' + (first.error ?? 'idle'))
+    const polled = await consume(startPolling(), 0)
+    if (polled.ok) return
+    if (polled.error) { write('error', { code: 'provider_unavailable', message: polled.error }); return }
+    write('done', { finishReason: 'stop', usage: EMPTY_USAGE })
   } catch (e) {
     if (!abort.signal.aborted && !res.writableEnded) write('error', { code: 'internal_error', message: String(e?.message ?? e) })
   } finally {
