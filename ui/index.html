@@ -64,6 +64,7 @@
     </div>
     <div class="row" style="margin-top:14px">
       <button id="btnLogin">打开浏览器登录 Capy</button>
+      <button class="ghost" id="btnDesktop" style="display:none">使用本机已登录的 Capy</button>
       <button class="ghost" id="btnRefresh">刷新状态</button>
     </div>
     <div class="hint" id="hint1">登录成功后这个窗口会被自动关闭，凭据只保存在本机。</div>
@@ -199,8 +200,9 @@ function renderAccount(a) {
   $('signin').innerHTML = a.signedIn
     ? '<span class="dot ok"></span>已登录' + (a.stale ? ' <span class="warn">(网络抖动，显示上次状态)</span>' : '')
     : '<span class="dot err"></span>未登录'
-  $('owner').textContent = a.ownerName ?? '—'
-  $('org').textContent = a.orgName ?? a.orgId ?? '—'
+  $('btnDesktop').style.display = a.desktopAvailable ? '' : 'none'
+  $('owner').textContent = a.signedIn ? (a.ownerName ?? '—') : '—'
+  $('org').textContent = a.signedIn ? (a.orgName ?? a.orgId ?? '—') : '—'
 }
 
 function renderDevice(d) {
@@ -239,6 +241,10 @@ $('btnRefreshDevice').onclick = async () => { await load(); toast('已刷新') }
 $('btnLogin').onclick = async () => {
   try { await api('POST', '/api/login/browser'); toast('已打开浏览器，请登录 capy.ai'); }
   catch (e) { toast('打开失败：' + e.message) }
+}
+$('btnDesktop').onclick = async () => {
+  try { await api('POST', '/api/login/desktop'); toast('已采用本机登录态'); await load() }
+  catch (e) { toast('失败：' + e.message) }
 }
 $('btnEnroll').onclick = async () => {
   const btn = $('btnEnroll'); btn.disabled = true

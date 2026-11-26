@@ -134,6 +134,12 @@ let accountCache = null
 
 async function accountState() {
   const local = localCredentialInfo()
+  // 只认我们自己的凭据文件；本机 Capy 桌面端的登录态仅作为可选快捷方式
+  let ownCredential = false
+  try {
+    const saved = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'credential.json'), 'utf8'))
+    ownCredential = typeof saved?.clientToken === 'string'
+  } catch {}
   let orgName = null, ownerName = null, device = null, error = null
   try {
     const orgs = await client().listOrganizations()
@@ -151,7 +157,8 @@ async function accountState() {
     if (accountCache !== null) return { ...accountCache, signedIn: local.present, stale: true, error }
   }
   const state = {
-    signedIn: local.present,
+    signedIn: ownCredential,
+    desktopAvailable: local.present && !ownCredential,
     userId: local.userId,
     orgId: runtime.orgId,
     orgName,
@@ -399,6 +406,18 @@ const server = http.createServer(async (req, res) => {
         tunnel?.stop()
         startDeviceTunnel()
         return sendJson(res, 200, { ok: true, deviceId: info.deviceId })
+      } catch (e) { return sendJson(res, 400, { code: 'invalid_request', message: String(e.message) }) }
+    }
+    if (req.method === 'POST' && url.pathname === '/api/login/desktop') {
+      try {
+        const { readStoredCredential } = await import('./src/capy/auth.js')
+        const cred = readStoredCredential()
+        fs.mkdirSync(path.join(ROOT, 'data'), { recursive: true })
+        fs.writeFileSync(path.join(ROOT, 'data', 'credential.json'), JSON.stringify({
+          userId: cred.userId, sessionId: cred.sessionId, clientToken: cred.clientToken,
+          source: 'desktop', savedAt: new Date().toISOString(),
+        }, null, 2), 'utf8')
+        return sendJson(res, 200, { ok: true })
       } catch (e) { return sendJson(res, 400, { code: 'invalid_request', message: String(e.message) }) }
     }
     if (req.method === 'POST' && url.pathname === '/api/login/browser') {
