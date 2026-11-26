@@ -239,8 +239,19 @@ async function load() {
 $('btnRefresh').onclick = load
 $('btnRefreshDevice').onclick = async () => { await load(); toast('已刷新') }
 $('btnLogin').onclick = async () => {
-  try { await api('POST', '/api/login/browser'); toast('已打开浏览器，请登录 capy.ai'); }
-  catch (e) { toast('打开失败：' + e.message) }
+  try {
+    await api('POST', '/api/login/browser')
+    $('hint1').innerHTML = '<span class="warn">已打开浏览器，请在窗口里完成登录…登录成功后这里会自动跳转。</span>'
+    toast('已打开浏览器，请登录 capy.ai')
+    // 登录成功后自动推进
+    const t = setInterval(async () => {
+      try {
+        const a = await api('GET', '/api/account')
+        if (a.signedIn) { clearInterval(t); await load(); toast('登录成功') }
+      } catch {}
+    }, 2500)
+    setTimeout(() => clearInterval(t), 5 * 60 * 1000)
+  } catch (e) { toast('打开失败：' + e.message) }
 }
 $('btnDesktop').onclick = async () => {
   try { await api('POST', '/api/login/desktop'); toast('已采用本机登录态'); await load() }

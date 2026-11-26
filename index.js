@@ -28,7 +28,7 @@ import { runTurn } from './src/turn.js'
 import { runTurnRealtime } from './src/realtime.js'
 import { capyExePath, isCapyInstalled, launchCapy, localCredentialInfo } from './src/account.js'
 import { readDevice, enrollDevice, startTunnel, writeDevice } from './src/device.js'
-import { DEBUG_PORT, SIGN_IN_URL, launchChrome } from './src/browser-login.js'
+import { DEBUG_PORT, SIGN_IN_URL, launchChrome, readCookies, pickClerkCookies, saveCredential } from './src/browser-login.js'
 
 const VERSION = '0.1.0'
 let cfg = loadConfig()
@@ -421,8 +421,14 @@ const server = http.createServer(async (req, res) => {
       } catch (e) { return sendJson(res, 400, { code: 'invalid_request', message: String(e.message) }) }
     }
     if (req.method === 'POST' && url.pathname === '/api/login/browser') {
-      try { launchChrome({ port: DEBUG_PORT, url: SIGN_IN_URL }); return sendJson(res, 200, { ok: true, port: DEBUG_PORT }) }
-      catch (e) { return sendJson(res, 400, { code: 'invalid_request', message: String(e.message) }) }
+      try {
+        launchChrome({ port: DEBUG_PORT, url: SIGN_IN_URL })
+        watchBrowserLogin(DEBUG_PORT)
+        return sendJson(res, 200, { ok: true, port: DEBUG_PORT, watching: true })
+      } catch (e) { return sendJson(res, 400, { code: 'invalid_request', message: String(e.message) }) }
+    }
+    if (req.method === 'GET' && url.pathname === '/api/login/status') {
+      return sendJson(res, 200, { watching: loginWatcher !== null })
     }
     if (req.method === 'POST' && url.pathname === '/api/template') {
       try { return sendJson(res, 200, await bootstrapTemplate()) }
@@ -452,21 +458,7 @@ const server = http.createServer(async (req, res) => {
   }
 })
 
-/**
- * 启动不依赖登录态：没有任何凭据时也要把服务起起来，
- * 否则用户没法打开管理页去登录（这是首次使用的必经路径）。
- */
-try {
-  await currentToken()
-  const orgs = await client().listOrganizations()
-  runtime.orgId = runtime.orgId ?? orgs?.[0]?.id ?? null
-  const devices = await client().listDevices()
-  runtime.deviceId = runtime.deviceId ?? devices?.[0]?.id ?? null
-  await refreshCatalog()
-} catch (e) {
-  console.warn('[capy] 尚未登录或凭据不可用：' + String(e?.message ?? e).slice(0, 120))
-  console.warn('[capy] 打开管理页完成第 1 步即可。')
-}
+await refreshIdentity(true)
 { const info = startDeviceTunnel(); if (info !== null) console.log('[capy] 无头设备 ' + info.deviceId.slice(0, 18) + '… 上线中') }
 
 
@@ -498,6 +490,69 @@ function openBrowser(url) {
     spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref()
     return true
   } catch (e) { console.warn('[capy] 打开浏览器失败：' + e.message); return false }
+}
+
+/** 解析身份：组织、设备、模型目录。登录前后都会调用。 */
+async function refreshIdentity(first = false) {
+  try {
+    await currentToken(true)
+    const orgs = await client().listOrganizations()
+    runtime.orgId = orgs?.[0]?.id ?? runtime.orgId
+    const devices = await client().listDevices()
+    runtime.deviceId = devices?.[0]?.id ?? runtime.deviceId
+    await refreshCatalog()
+    if (!first) console.log('[capy] 身份已刷新 org=' + runtime.orgId)
+    return true
+  } catch (e) {
+    console.warn('[capy] 尚未登录或凭据不可用：' + String(e?.message ?? e).slice(0, 120))
+    if (first) console.warn('[capy] 打开管理页完成第 1 步即可。')
+    return false
+  }
+}
+
+/** 浏览器登录的守望线程：轮询 CDP，抓到 __client 就落盘并刷新身份。 */
+let loginWatcher = null
+function watchBrowserLogin(port) {
+  if (loginWatcher !== null) return
+  const deadline = Date.now() + 5 * 60 * 1000
+  loginWatcher = (async () => {
+    try {
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 2000))
+        let cookies
+        try { cookies = await readCookies(port) } catch { continue }
+        const { clientToken } = pickClerkCookies(cookies)
+        if (!clientToken) continue
+        const res = await fetch('https://clerk.capy.ai/v1/client', {
+          headers: { Authorization: 'Bearer ' + clientToken, Accept: 'application/json' },
+        })
+        if (!res.ok) continue
+        const body = await res.json()
+        const user = body?.response?.user
+        const session = body?.response?.sessions?.[0]
+        if (!user?.id || !session?.id) continue
+        saveCredential({
+          userId: user.id,
+          sessionId: session.id,
+          clientToken,
+          email: user.email_addresses?.[0]?.email_address ?? null,
+          firstName: user.first_name ?? null,
+          source: 'browser',
+        })
+        tokenState = { jwt: null, at: 0 }
+        console.log('[capy] 已获取浏览器登录态 userId=' + user.id)
+        await refreshIdentity()
+        if (runtime.deviceId === null) {
+          // 登录后通常还需要重新选一次设备
+          try { const ds = await client().listDevices(); runtime.deviceId = ds?.[0]?.id ?? null } catch {}
+        }
+        return
+      }
+      console.warn('[capy] 浏览器登录等待超时')
+    } finally {
+      loginWatcher = null
+    }
+  })()
 }
 
 const actualPort = await listenFrom(cfg.port)
