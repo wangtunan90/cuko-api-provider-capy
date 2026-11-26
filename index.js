@@ -528,9 +528,10 @@ function watchBrowserLogin(port) {
         })
         if (!res.ok) continue
         const body = await res.json()
-        const user = body?.response?.user
         const session = body?.response?.sessions?.[0]
-        if (!user?.id || !session?.id) continue
+        // user 嵌在 session 里，不在 response 顶层
+        const user = session?.user ?? body?.response?.user
+        if (!session?.id) continue
         saveCredential({
           userId: user.id,
           sessionId: session.id,
