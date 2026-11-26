@@ -50,7 +50,7 @@
     <span class="sub" id="ver"></span>
     <span class="sub">端点 <code id="endpoint"></code></span>
   </header>
-  <div class="sub">一个 Capy 账号 · 多个模型 · 不需要启动 capy.exe（仅建模板会话时需设备在线）</div>
+  <div class="sub">一个 Capy 账号 · 多个模型 · 不需要安装 Capy 客户端</div>
 
   <div class="card">
     <h2>账号</h2>
@@ -59,12 +59,10 @@
       <span>用户</span><span id="owner">—</span>
       <span>组织</span><span id="org">—</span>
       <span>设备</span><span id="device">—</span>
-      <span>模板会话</span><span id="template">—</span>
     </div>
     <div class="row" style="margin-top:14px">
       <button id="btnLaunch">启动 Capy 登录</button>
       <button class="ghost" id="btnRefresh">刷新状态</button>
-      <button class="ghost" id="btnTemplate">重建模板会话</button>
     </div>
     <div class="hint" id="loginHint"></div>
   </div>
@@ -80,7 +78,7 @@
       <button class="ghost" id="btnEnrollDevice">注册无头设备</button>
       <button class="ghost" id="btnRefreshDevice">刷新</button>
     </div>
-    <div class="hint">用浏览器登录一次后，本服务会自己注册一台虚拟设备并保持在线。之后不装 Capy 客户端也能建会话。</div>
+    <div class="hint">用浏览器登录一次后，本服务会自己注册一台虚拟设备并保持在线。之后不装 Capy 客户端也能建会话，每个新对话都是独立会话（不继承任何历史）。</div>
   </div>
 
   <div class="card">
@@ -172,15 +170,12 @@ function renderAccount(a) {
   $('device').innerHTML = a.device
     ? '<span class="dot ' + (a.device.connected ? 'ok' : 'err') + '"></span>' + a.device.name + (a.device.connected ? ' · 在线' : ' · 离线')
     : '—'
-  $('template').textContent = a.templateJamId ?? '未配置'
 
   const hint = $('loginHint')
   if (!a.signedIn) {
     hint.innerHTML = '本机没有找到 Capy 登录态。点「启动 Capy 登录」，在弹出的窗口里登录一次即可。'
   } else if (a.device && !a.device.connected) {
-    hint.innerHTML = '<span class="warn">设备离线。</span>发消息不受影响；只有「重建模板会话」需要设备在线。'
-  } else if (!a.templateJamId) {
-    hint.innerHTML = '<span class="warn">还没有模板会话。</span>新对话会失败，请点「重建模板会话」。'
+    hint.innerHTML = '<span class="warn">无头设备离线。</span>新对话会退回从模板派生；点「刷新」看隧道状态，必要时重新注册设备。'
   } else {
     hint.textContent = '一切就绪，可以关掉 Capy 直接用。'
   }
@@ -231,15 +226,6 @@ $('btnEnrollDevice').onclick = async () => {
 $('btnLaunch').onclick = async () => {
   try { await api('POST', '/api/account/launch'); toast('已尝试启动 Capy，请在弹出的窗口里登录'); setTimeout(load, 4000) }
   catch (e) { toast('启动失败：' + e.message) }
-}
-$('btnTemplate').onclick = async () => {
-  const btn = $('btnTemplate'); btn.disabled = true
-  try {
-    const r = await api('POST', '/api/template')
-    toast(r.created ? '模板会话已创建' : '模板会话已存在')
-    await load()
-  } catch (e) { toast('失败：' + e.message) }
-  finally { btn.disabled = false }
 }
 
 load()
