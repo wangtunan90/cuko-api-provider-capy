@@ -45,12 +45,21 @@
     padding:10px 18px;border-radius:9px;opacity:0;transition:opacity .2s;pointer-events:none;font-size:13px;max-width:80vw}
   .toast.show{opacity:1}
   a{color:var(--accent)}
+  /* 平铺模式：隐藏步骤条与导航，所有分区同时展示 */
+  body.console .steps, body.console #nav { display:none }
+  body.console [id^="pane-"] { display:block !important }
+  body.console #pane-1 h2::after,
+  body.console #pane-2 h2::after,
+  body.console #pane-3 h2::after { content:'' }
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>cuko-provider-capy</h1>
   <div class="sub">一个 Capy 账号 · 三个模型 · 不需要安装 Capy 客户端 · 端点 <code id="endpoint">—</code></div>
+  <div class="row" style="margin-top:10px">
+    <button class="ghost" id="btnMode" style="display:none">返回引导</button>
+  </div>
 
   <div class="steps" id="steps"></div>
 
@@ -125,6 +134,9 @@
     </figure>
     <div class="hint" style="margin-top:14px">保存后回到主界面新开一个对话，选一个模型发一句话，就能看到流式回复。</div>
     <pre id="curl"></pre>
+    <div class="row" style="margin-top:16px">
+      <button id="btnConsole">完成，进入管理平台</button>
+    </div>
   </div>
 
   <div class="row" id="nav" style="margin-top:18px">
@@ -167,8 +179,9 @@ function renderSteps(doneUpTo) {
 function showStep(n) {
   current = n
   renderSteps(n)
+  const flat = document.body.classList.contains('console')
   for (let i = 1; i <= 5; i += 1) {
-    $('pane-' + i).style.display = i === n ? '' : 'none'
+    $('pane-' + i).style.display = (flat || i === n) ? '' : 'none'
   }
   updateNav()
 }
@@ -230,7 +243,16 @@ function renderAccount(a) {
 
 function renderDevice(d) {
   state.device = d
-  const map = { ready: ['ok', '在线'], connecting: ['warn', '连接中'], idle: ['warn', '未启动'], '未注册': ['err', '未注册'] }
+  const map = {
+    ready: ['ok', '在线'],
+    connecting: ['warn', '连接中'],
+    idle: ['warn', '未启动'],
+    '未注册': ['err', '未注册'],
+    'closed:refused': ['err', '被拒绝（设备已移除？）'],
+    'closed:cap': ['err', '被服务端拒绝（设备重复连接或触达上限）'],
+    'closed:update-required': ['err', '需要升级（协议版本不符）'],
+    'hello-timeout': ['err', '握手超时'],
+  }
   const [cls, text] = map[d.status] ?? ['warn', d.status]
   $('devStatus').innerHTML = '<span class="dot ' + cls + '"></span>' + text
   $('devId').textContent = d.deviceId ?? '（未注册）'
@@ -288,11 +310,26 @@ $('btnEnroll').onclick = async () => {
   finally { btn.disabled = false }
 }
 $('btnQQ').onclick = () => { navigator.clipboard?.writeText('250383183'); toast('群号 250383183 已复制') }
+function enterConsole() {
+  document.body.classList.add('console')
+  $('btnMode').style.display = ''
+  const steps = $('steps'); if (steps) steps.style.display = 'none'
+  window.scrollTo(0, 0)
+}
+function exitConsole() {
+  document.body.classList.remove('console')
+  $('btnMode').style.display = 'none'
+  const steps = $('steps'); if (steps) steps.style.display = ''
+  showStep(1)
+}
+$('btnConsole').onclick = enterConsole
+$('btnMode').onclick = exitConsole
 $('btnPrev').onclick = () => { if (current > 1) showStep(current - 1) }
 $('btnNext').onclick = () => { if (blockedReason() === '' && current < 5) showStep(current + 1) }
 
 load()
-setInterval(() => { if (current <= 2) load() }, 8000)
+setInterval(() => { if (current <= 2 || document.body.classList.contains('console')) load() }, 8000)
+if (location.hash === '#console') setTimeout(enterConsole, 1200)
 </script>
 </body>
 </html>
