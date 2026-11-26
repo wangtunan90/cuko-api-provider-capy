@@ -1,0 +1,65 @@
+/**
+ * 运行时配置。
+ *
+ * templateJamId 是整个方案的地基：Capy 的侧线程会继承父会话的全部历史，
+ * 所以必须有一个**冻结的模板根会话**当父节点。一旦往模板里追加内容，
+ * 之后所有新对话都会带上它。
+ *
+ * @module src/config
+ */
+import fs from 'node:fs'
+import path from 'node:path'
+
+export const ROOT = path.resolve(import.meta.dirname, '..')
+export const DATA_DIR = path.join(ROOT, 'data')
+export const CONFIG_FILE = path.join(DATA_DIR, 'config.json')
+export const SESSIONS_FILE = path.join(DATA_DIR, 'sessions.json')
+
+export const DEFAULT_CONFIG = Object.freeze({
+  port: 3100,
+  /** Capy 组织 id；留空则启动时取第一个 */
+  orgId: null,
+  /** 设备 id；留空则启动时取第一个 */
+  deviceId: null,
+  /** 模板根会话 id（侧线程的父节点）。必须由 bootstrap 生成 */
+  templateJamId: null,
+  /** 对外广播的模型；-ads 后缀是 Capy 的隐藏免费变体 */
+  /**
+   * 一个 Capy 账号对外暴露的模型。参考项目是「一个账号 = 一个模型」，
+   * 这里不是：模型和思考强度都能在**每条消息**上覆盖，所以一个账号能同时供 3 个模型。
+   * effort 为空表示用模型自己的默认档。
+   */
+  models: [
+    { id: 'deepseek/deepseek-v4.1-flash-ads', name: 'DeepSeek V4.1 Flash', enabled: true, effort: 'high' },
+    { id: 'zai/glm-5.3-flash-ads', name: 'GLM-5.3-Flash', enabled: true, effort: 'high' },
+    { id: 'particle/particle-1', name: 'Particle-1', enabled: true, effort: 'medium' },
+  ],
+  /** 事件轮询间隔（毫秒）。Capy 按消息提交，不是逐 token */
+  pollIntervalMs: 800,
+  /** 单轮总超时 */
+  turnTimeoutMs: 600000,
+})
+
+export function loadConfig() {
+  fs.mkdirSync(DATA_DIR, { recursive: true })
+  if (!fs.existsSync(CONFIG_FILE)) {
+    fs.writeFileSync(CONFIG_FILE, JSON.stringify(DEFAULT_CONFIG, null, 2), 'utf8')
+    return { ...DEFAULT_CONFIG }
+  }
+  const stored = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'))
+  const merged = { ...DEFAULT_CONFIG, ...stored }
+  // 按 id 合并模型配置，保留用户改过的 effort / enabled，同时吃到新默认值
+  if (Array.isArray(stored.models) && stored.models.length > 0) {
+    merged.models = stored.models.map((m) => {
+      const base = DEFAULT_CONFIG.models.find((d) => d.id === m.id) ?? m
+      return { ...base, ...m, enabled: m.enabled !== false }
+    })
+  }
+  return merged
+}
+
+export function saveConfig(patch) {
+  const next = { ...loadConfig(), ...patch }
+  fs.writeFileSync(CONFIG_FILE, JSON.stringify(next, null, 2), 'utf8')
+  return next
+}

@@ -1,0 +1,12 @@
+{
+  "name": "cuko-provider-capy",
+  "version": "0.0.1",
+  "description": "把 Capy 云端 agent 暴露成 Cuko API 的本地 Provider（无需启动 capy.exe）",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node index.js",
+    "bootstrap": "node scripts/bootstrap.mjs",
+    "test": "node test/run.mjs"
+  }
+}

@@ -1,0 +1,212 @@
+/**
+ * 通过 realtime WebSocket 跑一轮对话，拿到逐 token 增量。
+ *
+ * ## 为什么需要它
+ *
+ * HTTP 的 /events 接口只在 assistant 消息**提交后**才返回，实测一条 429 字的回复
+ * 是 +6.5s 一次性到齐的。真正的增量只走 realtime 通道。
+ *
+ * ## 握手顺序（踩过）
+ *
+ * 先发 auth，**不要等回执**，隔 400ms 直接发 subscribe。
+ * 服务端收到 subscribe 才回 subscribed；等 subscribed 再 subscribe 会死锁。
+ *
+ * ## 正文在哪
+ *
+ * Capy 是 agent，可见正文是 message_user 工具的参数，以 tool-input-delta
+ * 分片流下来，形如 {"state": "final", "text": "..."}。所以要边收边解析出 text。
+ *
+ * @module src/realtime
+ */
+
+const WS_URL = 'wss://realtime-production.cloud.capy.ai/realtime'
+const AUTH_DELAY_MS = 400
+
+/**
+ * 从分片累积的 JSON 文本里抽出 "text" 字段的当前值。
+ * 分片可能停在字符串中间，所以按未闭合处理，只返回已确定的部分。
+ *
+ * @param {string} raw
+ * @returns {string}
+ */
+export function partialJsonText(raw) {
+  const key = raw.search(/"text"\s*:\s*"/)
+  if (key === -1) return ''
+  let i = raw.indexOf('"', raw.indexOf(':', key) + 1)
+  if (i === -1) return ''
+  i += 1
+  let out = ''
+  while (i < raw.length) {
+    const ch = raw[i]
+    if (ch === '\\') {
+      const next = raw[i + 1]
+      if (next === undefined) break
+      if (next === 'n') out += '\n'
+      else if (next === 't') out += '\t'
+      else if (next === 'r') out += '\r'
+      else if (next === 'u') {
+        const hex = raw.slice(i + 2, i + 6)
+        if (hex.length < 4) break
+        out += String.fromCharCode(parseInt(hex, 16))
+        i += 6
+        continue
+      } else out += next
+      i += 2
+      continue
+    }
+    if (ch === '"') break
+    out += ch
+    i += 1
+  }
+  return out
+}
+
+/**
+ * 跑一轮对话。
+ *
+ * @param {object} deps
+ * @param {string} deps.token session JWT
+ * @param {string} deps.orgId
+ * @param {string} deps.jamId
+ * @param {(jamId: string, text: string) => Promise<any>} deps.send
+ * @param {string} deps.text
+ * @param {{ timeoutMs?: number, signal?: AbortSignal }} [opts]
+ * @returns {AsyncGenerator<{ type: 'delta', text: string } | { type: 'think', text: string } | { type: 'done', usage: object } | { type: 'error', message: string }>}
+ */
+export async function* runTurnRealtime(deps, opts = {}) {
+  const { token, orgId, jamId, send, text } = deps
+  const { timeoutMs = 600_000, signal } = opts
+
+  const queue = []
+  let notify = null
+  let closed = false
+  const push = (item) => {
+    queue.push(item)
+    notify?.()
+  }
+
+  const ws = new WebSocket(WS_URL)
+  const opened = new Promise((resolve, reject) => {
+    ws.addEventListener('open', () => resolve())
+    ws.addEventListener('error', (e) => reject(new Error('WS 连接失败: ' + (e.message ?? e.type))))
+    setTimeout(() => reject(new Error('WS 连接超时')), 15_000)
+  })
+
+  try {
+    await opened
+  } catch (e) {
+    yield { type: 'error', message: String(e.message ?? e) }
+    return
+  }
+
+  ws.addEventListener('message', (event) => {
+    let msg
+    try { msg = JSON.parse(String(event.data)) } catch { return }
+    if (msg.type === 'subscribed') { push({ kind: 'subscribed' }); return }
+    if (msg.type !== 'delta') return
+    if (msg.jamId !== undefined && msg.jamId !== jamId) return
+    const delta = msg.delta
+    if (!delta?.type) return
+    if (delta.type === 'llm-event') push({ kind: 'llm', event: delta.event })
+    else if (delta.type === 'turn-end') push({ kind: 'turn-end', outcome: delta.outcome })
+    else if (delta.type === 'run-end') push({ kind: 'run-end', status: delta.status })
+  })
+  ws.addEventListener('close', () => { closed = true; push({ kind: 'closed' }) })
+  ws.addEventListener('error', () => { closed = true; push({ kind: 'closed' }) })
+
+  ws.send(JSON.stringify({ type: 'auth', token }))
+  await sleep(AUTH_DELAY_MS)
+  ws.send(JSON.stringify({ type: 'subscribe', scopes: ['org:' + orgId, 'jam:' + jamId] }))
+
+  await send(jamId, text)
+
+  const startedAt = Date.now()
+  let emitted = ''
+  /** 有纯文本流时优先用它：模型若走了普通文本，message_user 的参数就是同一段话的副本，不能重复吐。 */
+  let textStreamed = ''
+  let argsRaw = new Map()
+  let usage = null
+  let finished = false
+
+  try {
+    while (!finished) {
+      if (Date.now() - startedAt > timeoutMs) { yield { type: 'error', message: '等待超时' }; return }
+      signal?.throwIfAborted?.()
+
+      if (queue.length === 0) {
+        if (closed) { yield { type: 'error', message: 'WS 已断开' }; return }
+        await Promise.race([
+          new Promise((r) => { notify = r }),
+          sleep(1000),
+        ])
+        notify = null
+        continue
+      }
+
+      const item = queue.shift()
+      if (item.kind === 'llm') {
+        const ev = item.event ?? {}
+        if (ev.type === 'reasoning-delta' && typeof ev.text === 'string' && ev.text.length > 0) {
+          // 思考内容单独走 think 通道，和正文互不干扰
+          yield { type: 'think', text: ev.text }
+        } else if (ev.type === 'text-delta' && ev.text) {
+          textStreamed += ev.text
+          emitted += ev.text
+          yield { type: 'delta', text: ev.text }
+        } else if (ev.type === 'tool-input-delta' && ev.name === 'message_user' && textStreamed.length === 0) {
+          const raw = (argsRaw.get(ev.id) ?? '') + (ev.text ?? '')
+          argsRaw.set(ev.id, raw)
+          const current = partialJsonText(raw)
+          if (current.length > emitted.length && current.startsWith(emitted)) {
+            const chunk = current.slice(emitted.length)
+            emitted = current
+            yield { type: 'delta', text: chunk }
+          } else if (current !== emitted && current.length > 0) {
+            // 解析漂移：以完整参数为准，最后校正
+          }
+        } else if (ev.type === 'tool-call' && ev.name === 'message_user' && textStreamed.length === 0) {
+          const final = typeof ev.input?.text === 'string' ? ev.input.text : ''
+          if (final.startsWith(emitted)) {
+            const rest = final.slice(emitted.length)
+            if (rest.length > 0) { emitted = final; yield { type: 'delta', text: rest } }
+          } else if (final !== emitted) {
+            emitted = final
+          }
+        } else if (ev.type === 'finish' || ev.type === 'step-finish') {
+          if (ev.usage) usage = ev.usage
+          if (ev.type === 'finish') finished = true
+        }
+      } else if (item.kind === 'turn-end' || item.kind === 'run-end') {
+        finished = true
+      } else if (item.kind === 'closed') {
+        finished = true
+      }
+    }
+  } finally {
+    try { ws.close() } catch {}
+  }
+
+  yield { type: 'done', usage: mapUsage(usage, text, emitted) }
+}
+
+/** 把 Capy 的 usage 映射成 Cuko 契约字段；缺失时回退到粗估。 */
+export function mapUsage(capyUsage, input, output) {
+  if (capyUsage && Number.isFinite(capyUsage.inputTokens)) {
+    return {
+      input_tokens: capyUsage.inputTokens ?? 0,
+      output_tokens: capyUsage.outputTokens ?? 0,
+      total_tokens: capyUsage.totalTokens ?? (capyUsage.inputTokens ?? 0) + (capyUsage.outputTokens ?? 0),
+    }
+  }
+  const count = (s) => {
+    const cjk = (s.match(/[\u4e00-\u9fff]/g) ?? []).length
+    return cjk + Math.ceil((s.length - cjk) / 4)
+  }
+  const i = count(input)
+  const o = count(output)
+  return { input_tokens: i, output_tokens: o, total_tokens: i + o }
+}
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms))
+}

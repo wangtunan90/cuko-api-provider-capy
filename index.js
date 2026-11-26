@@ -1,0 +1,443 @@
+/**
+ * Cuko API Provider for Capy。
+ *
+ * ## 架构
+ *
+ * 一个 Cuko 会话 = 一个 Capy 侧线程（providerSessionId 就是 jamId）。
+ * 新会话从**冻结的模板根会话**派生侧线程；模型与思考强度是**每条消息**上的覆盖，
+ * 所以一个 Capy 账号可以同时对外提供多个模型（参考项目是「一个账号一个模型」）。
+ *
+ * ## 三个约束
+ *
+ * 1. 侧线程继承父会话全部历史 —— 模板必须冻结且干净。
+ * 2. 侧线程只能从根会话派生，不能从侧线程再派生。
+ * 3. 免费模型是隐藏变体（-ads），必须带 x-capy-client-features: ads-models。
+ *
+ * @module index
+ */
+import http from 'node:http'
+import fs from 'node:fs'
+import path from 'node:path'
+import { getSessionToken } from './src/capy/auth.js'
+import { CapyClient, buildHeaders } from './src/capy/client.js'
+import { loadConfig, saveConfig, ROOT } from './src/config.js'
+import { resolveModelCaps } from './src/catalog.js'
+import { getSession, setSession, seenRequest, markRequest } from './src/store.js'
+import { runTurn } from './src/turn.js'
+import { runTurnRealtime } from './src/realtime.js'
+import { capyExePath, isCapyInstalled, launchCapy, localCredentialInfo } from './src/account.js'
+import { readDevice, enrollDevice, startTunnel, writeDevice } from './src/device.js'
+import { DEBUG_PORT, SIGN_IN_URL, launchChrome } from './src/browser-login.js'
+
+const VERSION = '0.1.0'
+let cfg = loadConfig()
+
+/** token 只有 60 秒寿命，提前换新。 */
+let tokenState = { jwt: null, at: 0 }
+async function currentToken(force = false) {
+  if (!force && tokenState.jwt !== null && Date.now() - tokenState.at < 45_000) return tokenState.jwt
+  const { jwt } = await getSessionToken()
+  tokenState = { jwt, at: Date.now() }
+  return jwt
+}
+
+const runtime = { orgId: cfg.orgId, deviceId: cfg.deviceId, templateJamId: cfg.templateJamId }
+/** 无头设备守护：有 data/device.json 就自动上线，这样新对话永远不受设备离线影响。 */
+let tunnel = null
+let tunnelStatus = 'idle'
+const tunnelLog = []
+
+function startDeviceTunnel() {
+  const info = readDevice()
+  if (info === null) { tunnelStatus = '未注册'; return null }
+  runtime.deviceId = info.deviceId
+  tunnel = startTunnel(info, {
+    onStatus: (s, detail) => {
+      tunnelStatus = s + (detail ? ':' + detail : '')
+      tunnelLog.push({ at: new Date().toISOString(), status: tunnelStatus })
+      if (tunnelLog.length > 20) tunnelLog.shift()
+    },
+  })
+  return info
+}
+let modelCaps = {}
+const locks = new Set()
+
+const client = () => new CapyClient({ token: () => currentToken(), orgId: runtime.orgId })
+
+/** 直接打 Capy app 接口，给设备注册之类的管理动作复用。 */
+async function callApp(method, pathName, body) {
+  const token = await currentToken()
+  const res = await fetch('https://api.capy.ai/app' + pathName, {
+    method,
+    headers: { ...buildHeaders(token), 'Content-Type': 'application/json' },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  })
+  const text = await res.text()
+  let parsed
+  try { parsed = JSON.parse(text) } catch { parsed = text }
+  return { status: res.status, body: parsed }
+}
+
+function sendJson(res, status, body) {
+  const payload = JSON.stringify(body)
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(payload) })
+  res.end(payload)
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = []
+    req.on('data', (c) => chunks.push(c))
+    req.on('end', () => {
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')) } catch (e) { reject(e) }
+    })
+    req.on('error', reject)
+  })
+}
+
+function inputToText(input) {
+  const parts = []
+  for (const item of input ?? []) {
+    if (item?.type === 'text' && typeof item.text === 'string') parts.push(item.text)
+    else if (item?.type === 'file') parts.push('[附件：' + (item.filename ?? 'file') + '（当前版本未透传文件）]')
+  }
+  return parts.join('\n\n')
+}
+
+async function refreshCatalog() {
+  try {
+    modelCaps = await resolveModelCaps((p) => client().request('GET', p), cfg.models.map((m) => m.id))
+  } catch (e) {
+    console.warn('[capy] 拉模型目录失败：' + e.message)
+    modelCaps = {}
+  }
+}
+
+/** 把 config 里的模型和目录能力合并成管理页要的形状。 */
+function modelRows() {
+  return cfg.models.map((m) => ({
+    id: m.id,
+    name: m.name,
+    enabled: m.enabled !== false,
+    effort: m.effort ?? modelCaps[m.id]?.defaultEffort ?? null,
+    efforts: modelCaps[m.id]?.efforts ?? [],
+    defaultEffort: modelCaps[m.id]?.defaultEffort ?? null,
+    context: modelCaps[m.id]?.context ?? null,
+    output: modelCaps[m.id]?.output ?? null,
+  }))
+}
+
+/** 上一次成功拉到的好状态；网络抖动时用它兜底，避免管理页闪成一片「—」。 */
+let accountCache = null
+
+async function accountState() {
+  const local = localCredentialInfo()
+  let orgName = null, ownerName = null, device = null, error = null
+  try {
+    const orgs = await client().listOrganizations()
+    const org = orgs.find((o) => o.id === runtime.orgId) ?? orgs[0]
+    if (org) { runtime.orgId = org.id; orgName = org.name }
+    const devices = await client().listDevices()
+    device = devices.find((d) => d.id === runtime.deviceId) ?? devices[0] ?? null
+    if (device) {
+      runtime.deviceId = device.id
+      ownerName = device.ownerName ?? null
+    }
+  } catch (e) {
+    error = String(e?.message ?? e)
+    // 拉不到就用上次的好数据，并把错误透出去让前端提示
+    if (accountCache !== null) return { ...accountCache, signedIn: local.present, stale: true, error }
+  }
+  const state = {
+    signedIn: local.present,
+    userId: local.userId,
+    orgId: runtime.orgId,
+    orgName,
+    ownerName,
+    device: device === null ? null : {
+      id: device.id,
+      name: device.name,
+      connected: device.connected === true,
+      lastConnectedAt: device.lastConnectedAt ?? null,
+      workspaces: (device.workspaces ?? []).map((w) => w.root).filter(Boolean),
+    },
+    templateJamId: runtime.templateJamId,
+    capyInstalled: isCapyInstalled(),
+    capyPath: capyExePath(),
+    stale: false,
+    error,
+  }
+  accountCache = state
+  return state
+}
+
+async function bootstrapTemplate() {
+  if (!runtime.templateJamId) {
+    const seed = '这是通过 API 接入的会话。回答保持简洁，直接给结论。'
+    const { ulid } = await import('./src/capy/client.js')
+    const jamId = 'jam_' + ulid()
+    try {
+      await client().request('POST', '/orgs/' + runtime.orgId + '/jams', {
+        body: {
+          jamId, requestId: ulid(), message: seed,
+          model: { modelId: cfg.models[0]?.id ?? 'particle/particle-1' },
+          mentions: [], files: [],
+          device: { deviceId: runtime.deviceId, workspace: { kind: 'worktree' } },
+        },
+      })
+    } catch (e) {
+      throw new Error(String(e.message).includes('offline')
+        ? '设备离线：先在管理页点「启动 Capy」登录，等设备显示在线后再建模板'
+        : String(e.message))
+    }
+    runtime.templateJamId = jamId
+    cfg = saveConfig({ templateJamId: jamId, orgId: runtime.orgId, deviceId: runtime.deviceId })
+    return { templateJamId: jamId, created: true }
+  }
+  return { templateJamId: runtime.templateJamId, created: false }
+}
+
+/**
+ * 开一个新会话。
+ *
+ * 首选**直接建根会话**——无头设备常在线时这是最干净的路径：
+ * 没有历史继承，也不需要模板。设备离线时才退回「从模板派生侧线程」。
+ *
+ * 注意 workspace 必须是 `{kind:'worktree'}` 且不带 root，带 root 会被判成
+ * 「该设备没有这个 Capy worktree」。
+ */
+async function newJam(modelId, firstMessage) {
+  const { ulid } = await import('./src/capy/client.js')
+  if (runtime.deviceId) {
+    try {
+      const created = await client().request('POST', '/orgs/' + runtime.orgId + '/jams', {
+        body: {
+          jamId: 'jam_' + ulid(),
+          requestId: ulid(),
+          message: firstMessage,
+          model: { modelId },
+          mentions: [],
+          files: [],
+          device: { deviceId: runtime.deviceId, workspace: { kind: 'worktree' } },
+        },
+      })
+      return created.id
+    } catch (e) {
+      const offline = String(e?.message ?? '').includes('offline')
+      if (!offline || !runtime.templateJamId) throw e
+      console.warn('[capy] 设备离线，退回模板派生')
+    }
+  }
+  if (!runtime.templateJamId) throw new Error('既没有可用设备也没有模板会话，无法新建对话')
+  const created = await client().request('POST', '/orgs/' + runtime.orgId + '/jams/' + runtime.templateJamId + '/side-threads', {
+    body: { requestId: crypto.randomUUID() },
+  })
+  return created.id
+}
+
+async function handleResponses(req, res) {
+  const payload = await readBody(req)
+  const { cuckSessionId, requestId, model } = payload
+  if (!cuckSessionId || !requestId || !model) {
+    return sendJson(res, 400, { code: 'invalid_request', message: '缺少 cuckSessionId / requestId / model' })
+  }
+  const modelCfg = cfg.models.find((m) => m.id === model)
+  if (!modelCfg || modelCfg.enabled === false) {
+    return sendJson(res, 400, { code: 'invalid_request', message: '未启用或不存在的模型：' + model })
+  }
+  if (seenRequest(requestId)) {
+    return sendJson(res, 409, { code: 'idempotency_conflict', message: '重复的 requestId' })
+  }
+  markRequest(requestId, { cuckSessionId, model })
+
+  const isCompress = payload.type === 'compress'
+  const text = inputToText(payload.input)
+  const abort = new AbortController()
+  req.on('close', () => abort.abort())
+
+  let providerSessionId = payload.providerSessionId ?? getSession(cuckSessionId)?.providerSessionId
+  let jamId
+  /** 建会话时已经把首条消息带进去了，就不需要再发一次，否则会被当成第二轮。 */
+  let messageSentOnCreate = false
+  try {
+    if (providerSessionId && !isCompress) {
+      jamId = providerSessionId
+    } else {
+      jamId = await newJam(modelCfg.id, text)
+      messageSentOnCreate = true
+    }
+    providerSessionId = jamId
+  } catch (e) {
+    return sendJson(res, 502, { code: 'provider_unavailable', message: String(e?.message ?? e) })
+  }
+
+  if (locks.has(jamId)) {
+    return sendJson(res, 429, { code: 'rate_limit_exceeded', message: '这个会话还在处理上一条消息' })
+  }
+  locks.add(jamId)
+
+  /** 模型与思考强度逐条消息下发，这是「一个账号多模型」的关键。 */
+  const attempt = { modelId: modelCfg.id, ...(modelCfg.effort ? { reasoningMode: modelCfg.effort } : {}) }
+  const send = messageSentOnCreate
+    ? async () => {}
+    : (j, t) => client().sendMessage(j, t, attempt)
+
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  })
+  const write = (event, data) => res.write('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n')
+
+  let firstFrame = true
+  const emit = ({ output, think, force = false } = {}) => {
+    const data = { cuckSessionId, providerSessionId }
+    if (firstFrame) { data.providerSessionId = providerSessionId; firstFrame = false }
+    if (output !== undefined && output.length > 0) data.output = output
+    if (think !== undefined && think.length > 0) data.think = think
+    if (!force && data.output === undefined && data.think === undefined) return
+    write('message', data)
+  }
+
+  // 契约要求：新对话的第一帧必须带 providerSessionId。
+  // 无输出时也必须发，否则客户端拿不到会话句柄。
+  emit({ force: true })
+  const startedAt = Date.now()
+  const keepAlive = setInterval(() => {
+    if (!res.writableEnded) res.write(': keepalive ' + Math.floor((Date.now() - startedAt) / 1000) + 's\n\n')
+  }, 20_000)
+
+  try {
+    setSession(cuckSessionId, { providerSessionId, model })
+    const usePolling = messageSentOnCreate
+    const yieldFor = async (mode) => (mode === 'ws'
+      ? runTurnRealtime({ token: await currentToken(), orgId: runtime.orgId, jamId, send, text }, { timeoutMs: cfg.turnTimeoutMs, signal: abort.signal })
+      : runTurn(client(), jamId, text, { pollIntervalMs: cfg.pollIntervalMs, timeoutMs: cfg.turnTimeoutMs, signal: abort.signal, send, fromScratch: true }))
+
+    let emittedAny = false
+    for await (const chunk of await yieldFor(usePolling ? 'poll' : 'ws')) {
+      if (chunk.type === 'delta') { emittedAny = true; emit({ output: [chunk.text] }) }
+      else if (chunk.type === 'think') emit({ think: chunk.text })
+      else if (chunk.type === 'error') {
+        if (!emittedAny && !abort.signal.aborted) {
+          console.warn('[capy] WS 失败，回退轮询：' + chunk.message)
+          for await (const fb of await yieldFor('poll')) {
+            if (fb.type === 'delta') { emittedAny = true; emit({ output: [fb.text] }) }
+            else if (fb.type === 'think') emit({ think: fb.text })
+            else if (fb.type === 'error') { write('error', { code: 'provider_unavailable', message: fb.message }); return }
+            else if (fb.type === 'done') { write('done', { finishReason: 'stop', usage: fb.usage }); return }
+          }
+          return
+        }
+        write('error', { code: 'provider_unavailable', message: chunk.message })
+        return
+      } else if (chunk.type === 'done') { write('done', { finishReason: 'stop', usage: chunk.usage }); return }
+    }
+  } catch (e) {
+    if (!abort.signal.aborted && !res.writableEnded) write('error', { code: 'internal_error', message: String(e?.message ?? e) })
+  } finally {
+    clearInterval(keepAlive)
+    locks.delete(jamId)
+    if (!res.writableEnded) res.end()
+  }
+}
+
+function readUi() {
+  try { return fs.readFileSync(path.join(ROOT, 'ui', 'index.html'), 'utf8') } catch { return null }
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://127.0.0.1')
+  try {
+    if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
+      const html = readUi()
+      if (html === null) return sendJson(res, 500, { code: 'internal_error', message: 'ui/index.html 缺失' })
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      return res.end(html)
+    }
+    if (req.method === 'GET' && url.pathname === '/api/info') {
+      return sendJson(res, 200, {
+        version: VERSION,
+        port: cfg.port,
+        endpoint: 'http://127.0.0.1:' + cfg.port,
+        templateJamId: runtime.templateJamId,
+        models: modelRows(),
+      })
+    }
+    if (req.method === 'GET' && url.pathname === '/api/account') {
+      return sendJson(res, 200, await accountState())
+    }
+    if (req.method === 'POST' && url.pathname === '/api/account/launch') {
+      try { launchCapy() } catch (e) { return sendJson(res, 400, { code: 'invalid_request', message: String(e.message) }) }
+      return sendJson(res, 200, { ok: true })
+    }
+    if (req.method === 'GET' && url.pathname === '/api/device') {
+      const info = readDevice()
+      return sendJson(res, 200, {
+        registered: info !== null,
+        deviceId: info?.deviceId ?? null,
+        hostname: info?.hostname ?? null,
+        status: tunnelStatus,
+        log: tunnelLog.slice(-6),
+      })
+    }
+    if (req.method === 'POST' && url.pathname === '/api/device/enroll') {
+      try {
+        const info = await enrollDevice(
+          { orgId: runtime.orgId, call: (m, p, b) => callApp(m, p, b) },
+          { hostname: 'cuko-capy-headless', name: 'cuko-headless' },
+        )
+        tunnel?.stop()
+        startDeviceTunnel()
+        return sendJson(res, 200, { ok: true, deviceId: info.deviceId })
+      } catch (e) { return sendJson(res, 400, { code: 'invalid_request', message: String(e.message) }) }
+    }
+    if (req.method === 'POST' && url.pathname === '/api/login/browser') {
+      try { launchChrome({ port: DEBUG_PORT, url: SIGN_IN_URL }); return sendJson(res, 200, { ok: true, port: DEBUG_PORT }) }
+      catch (e) { return sendJson(res, 400, { code: 'invalid_request', message: String(e.message) }) }
+    }
+    if (req.method === 'POST' && url.pathname === '/api/template') {
+      try { return sendJson(res, 200, await bootstrapTemplate()) }
+      catch (e) { return sendJson(res, 400, { code: 'invalid_request', message: String(e.message) }) }
+    }
+    if (req.method === 'PUT' && url.pathname === '/api/models') {
+      const body = await readBody(req)
+      const target = cfg.models.find((m) => m.id === body.id)
+      if (!target) return sendJson(res, 404, { code: 'invalid_request', message: '没有这个模型' })
+      if (typeof body.enabled === 'boolean') target.enabled = body.enabled
+      if (typeof body.effort === 'string') target.effort = body.effort
+      if (typeof body.name === 'string' && body.name.trim().length > 0) target.name = body.name.trim()
+      cfg = saveConfig({ models: cfg.models })
+      return sendJson(res, 200, { ok: true, models: modelRows() })
+    }
+    if (req.method === 'GET' && url.pathname === '/v1/models') {
+      return sendJson(res, 200, {
+        data: cfg.models.filter((m) => m.enabled !== false).map((m) => ({ id: m.id, name: m.name })),
+      })
+    }
+    if (req.method === 'POST' && url.pathname === '/v1/responses') {
+      return await handleResponses(req, res)
+    }
+    return sendJson(res, 404, { code: 'invalid_request', message: 'not found' })
+  } catch (e) {
+    if (!res.headersSent) sendJson(res, 500, { code: 'internal_error', message: String(e?.message ?? e) })
+  }
+})
+
+await currentToken()
+const orgs = await client().listOrganizations()
+runtime.orgId = runtime.orgId ?? orgs?.[0]?.id ?? null
+const devices = await client().listDevices()
+runtime.deviceId = runtime.deviceId ?? devices?.[0]?.id ?? null
+await refreshCatalog()
+{ const info = startDeviceTunnel(); if (info !== null) console.log('[capy] 无头设备 ' + info.deviceId.slice(0, 18) + '… 上线中') }
+
+if (!runtime.templateJamId) console.warn('[capy] 还没有模板会话，请在管理页点「重建模板会话」')
+
+server.listen(cfg.port, '127.0.0.1', () => {
+  console.log('[capy] Cuko Provider 运行在 http://127.0.0.1:' + cfg.port)
+  console.log('[capy] 管理页: http://127.0.0.1:' + cfg.port + '/')
+  console.log('[capy] 模型: ' + cfg.models.filter((m) => m.enabled !== false).map((m) => m.id).join(', '))
+})
