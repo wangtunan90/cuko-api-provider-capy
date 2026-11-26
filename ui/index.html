@@ -126,6 +126,12 @@
     <div class="hint" style="margin-top:14px">保存后回到主界面新开一个对话，选一个模型发一句话，就能看到流式回复。</div>
     <pre id="curl"></pre>
   </div>
+
+  <div class="row" id="nav" style="margin-top:18px">
+    <button class="ghost" id="btnPrev">上一步</button>
+    <button id="btnNext">下一步</button>
+    <span class="hint" id="navHint" style="margin:0"></span>
+  </div>
 </div>
 <div class="toast" id="toast"></div>
 
@@ -164,6 +170,23 @@ function showStep(n) {
   for (let i = 1; i <= 5; i += 1) {
     $('pane-' + i).style.display = i === n ? '' : 'none'
   }
+  updateNav()
+}
+
+/** 下一步是否被前置条件挡住。 */
+function blockedReason() {
+  const a = state.account, d = state.device
+  if (current === 1 && !a?.signedIn) return '请先完成第 1 步登录'
+  if (current === 2 && (!d?.registered || d.status !== 'ready')) return '设备还没在线，请稍候或点「注册无头设备」'
+  return ''
+}
+
+function updateNav() {
+  $('btnPrev').style.display = current > 1 ? '' : 'none'
+  $('btnNext').style.display = current < 5 ? '' : 'none'
+  const reason = blockedReason()
+  $('btnNext').disabled = reason !== ''
+  $('navHint').textContent = reason
 }
 
 function renderModels(rows) {
@@ -215,9 +238,10 @@ function renderDevice(d) {
 
 function recomputeStep() {
   const a = state.account, d = state.device
-  if (!a?.signedIn) return showStep(1)
-  if (!d?.registered || d.status !== 'ready') return showStep(2)
-  showStep(3)
+  // 只自动往后推，绝不把用户拽回前面；2 之后完全交给「下一步」按钮。
+  if (!a?.signedIn) { showStep(1); return }
+  if (!d?.registered || d.status !== 'ready') { if (current < 2) showStep(2); return }
+  if (current < 3) showStep(3)
 }
 
 async function load() {
@@ -264,6 +288,8 @@ $('btnEnroll').onclick = async () => {
   finally { btn.disabled = false }
 }
 $('btnQQ').onclick = () => { navigator.clipboard?.writeText('250383183'); toast('群号 250383183 已复制') }
+$('btnPrev').onclick = () => { if (current > 1) showStep(current - 1) }
+$('btnNext').onclick = () => { if (blockedReason() === '' && current < 5) showStep(current + 1) }
 
 load()
 setInterval(() => { if (current <= 2) load() }, 8000)
