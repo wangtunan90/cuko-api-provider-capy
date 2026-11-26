@@ -300,10 +300,8 @@ async function handleResponses(req, res) {
     if (!force && data.output === undefined && data.think === undefined) return
     write('message', data)
   }
-
-  // 契约要求：新对话的第一帧必须带 providerSessionId。
-  // 无输出时也必须发，否则客户端拿不到会话句柄。
-  emit({ force: true })
+  // Cuckoo 客户端已支持在后续帧更新 providerSessionId，
+  // 所以不需要为"首帧带句柄"空发一帧——第一个有内容的帧带上即可。
   const startedAt = Date.now()
   const keepAlive = setInterval(() => {
     if (!res.writableEnded) res.write(': keepalive ' + Math.floor((Date.now() - startedAt) / 1000) + 's\n\n')
