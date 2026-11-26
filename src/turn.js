@@ -16,6 +16,8 @@
  * @module src/turn
  */
 
+import { info as logInfo } from './log.js'
+
 const DELIVERED = 'Message delivered.'
 
 /**
@@ -44,6 +46,7 @@ export async function* runTurn(client, jamId, text, opts = {}) {
   let lastEventAt = Date.now()
   let emitted = ''
   let lastStopReason
+  let round = 0
 
   while (Date.now() - startedAt < timeoutMs) {
     signal?.throwIfAborted?.()
@@ -52,8 +55,13 @@ export async function* runTurn(client, jamId, text, opts = {}) {
     let delivered = false
     let failure
 
-    for (const ev of items) {
-      if (seen.has(ev.id)) continue
+    round += 1
+    const fresh = items.filter((e) => !seen.has(e.id))
+    if (fresh.length > 0) {
+      logInfo('turn', 'poll#' + round + ' +' + (Date.now() - startedAt) + 'ms 新事件 ' + fresh.length + ' 条 [' + fresh.map((e) => e.kind).join(',') + ']')
+    }
+
+    for (const ev of fresh) {
       seen.add(ev.id)
       lastEventAt = Date.now()
 
@@ -91,6 +99,7 @@ export async function* runTurn(client, jamId, text, opts = {}) {
       return
     }
     if (delivered) {
+      logInfo('turn', 'poll 完成 正文=' + emitted.length + '字 轮数=' + round + ' 耗时=' + (Date.now() - startedAt) + 'ms')
       yield { type: 'done', usage: estimateUsage(text, emitted) }
       return
     }

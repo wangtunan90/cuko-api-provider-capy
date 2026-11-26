@@ -120,6 +120,10 @@ export function startTunnel(info, hooks = {}) {
       let frame
       try { frame = JSON.parse(raw) } catch { return }
       onFrame?.(frame)
+      try {
+        fs.appendFileSync(path.join(DATA_DIR, 'frames-debug.log'), new Date().toISOString() + ' <- ' + JSON.stringify(frame).slice(0, 4000) + '\n')
+      } catch {}
+      logInfo('device', '收到帧 type=' + (frame.type ?? '?') + (frame.type === 'ping' ? '' : ' ' + JSON.stringify(frame).slice(0, 160)))
 
       if (frame.type === 'ping') {
         if (!helloSent) {

@@ -350,6 +350,7 @@ async function handleResponses(req, res) {
     const EMPTY_USAGE = { input_tokens: 0, output_tokens: 0, total_tokens: 0 }
 
     // 新会话的消息在建会话时就发出去了，这里先抢 WS 拿增量；拿不到再退回轮询。
+    let emittedChars = 0
     const first = await consume(await startRealtime(), messageSentOnCreate ? 8000 : 0)
     if (first.ok) return
     if (first.emitted) { write('done', { finishReason: 'stop', usage: EMPTY_USAGE }); return }
@@ -373,6 +374,7 @@ async function handleResponses(req, res) {
   } catch (e) {
     if (!abort.signal.aborted && !res.writableEnded) write('error', { code: 'internal_error', message: String(e?.message ?? e) })
   } finally {
+    logInfo('turn', '结束 jam=' + jamId.slice(0, 18) + ' 耗时=' + (Date.now() - startedAt) + 'ms 首帧=' + (firstFrame ? '否' : '是'))
     clearInterval(keepAlive)
     locks.delete(jamId)
     if (!res.writableEnded) res.end()

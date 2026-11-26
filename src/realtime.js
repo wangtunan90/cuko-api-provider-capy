@@ -19,7 +19,7 @@
  * @module src/realtime
  */
 
-import { info, warn } from './log.js'
+import { info as logInfo, warn as logWarn } from './log.js'
 
 const WS_URL = 'wss://realtime-production.cloud.capy.ai/realtime'
 const AUTH_DELAY_MS = 400
@@ -128,6 +128,10 @@ export async function* runTurnRealtime(deps, opts = {}) {
   /** 有纯文本流时优先用它：模型若走了普通文本，message_user 的参数就是同一段话的副本，不能重复吐。 */
   let textStreamed = ''
   let argsRaw = new Map()
+  /** 事件类型计数、首个正文增量时间，供日志定位慢在哪一步。 */
+  const seen = new Map()
+  let firstDeltaAt = 0
+  const t0 = Date.now()
   let usage = null
   let finished = false
 
@@ -149,6 +153,7 @@ export async function* runTurnRealtime(deps, opts = {}) {
       const item = queue.shift()
       if (item.kind === 'llm') {
         const ev = item.event ?? {}
+      seen.set(ev.type, (seen.get(ev.type) ?? 0) + 1)
         if (ev.type === 'reasoning-delta' && typeof ev.text === 'string' && ev.text.length > 0) {
           // 思考内容单独走 think 通道，和正文互不干扰
           yield { type: 'think', text: ev.text }
@@ -177,7 +182,11 @@ export async function* runTurnRealtime(deps, opts = {}) {
           }
         } else if (ev.type === 'finish' || ev.type === 'step-finish') {
           if (ev.usage) usage = ev.usage
-        if (ev.type === 'finish') logInfo('realtime', 'finish 输出=' + emitted.length + '字 usage=' + JSON.stringify(ev.usage ?? null))
+        if (ev.type === 'finish') {
+          logInfo('realtime', 'finish 输出=' + emitted.length + '字 首字=' + (firstDeltaAt ? firstDeltaAt - t0 : -1) + 'ms 耗时=' + (Date.now() - t0) + 'ms')
+          logInfo('realtime', 'llm 事件统计 ' + JSON.stringify(Object.fromEntries(seen)))
+          logInfo('realtime', 'usage ' + JSON.stringify(ev.usage ?? null))
+        }
           if (ev.type === 'finish') finished = true
         }
       } else if (item.kind === 'turn-end' || item.kind === 'run-end') {
