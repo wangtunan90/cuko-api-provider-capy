@@ -69,8 +69,14 @@ async function cdpTargets(port) {
   throw new Error('Chrome 调试端口没就绪（' + port + '）')
 }
 
-/** 通过 CDP 取某个域下的 cookie。 */
-export async function readCookies(port, domain = 'capy.ai') {
+/**
+ * 通过 CDP 取**全量** cookie。
+ *
+ * 必须用 Storage.getCookies 而不是 Network.getCookies 按 URL 过滤：
+ * 关键的那个 `__client` 挂在 **`.clerk.capy.ai`** 域上，按 `https://capy.ai/`
+ * 过滤会读不到，登录就永远等不到。
+ */
+export async function readCookies(port, _domain = 'capy.ai') {
   const target = await cdpTargets(port)
   const ws = new WebSocket(target.webSocketDebuggerUrl)
   await new Promise((resolve, reject) => {
@@ -91,7 +97,7 @@ export async function readCookies(port, domain = 'capy.ai') {
     ws.send(JSON.stringify({ id: myId, method, params }))
   })
   await send('Network.enable')
-  const result = await send('Network.getCookies', { urls: ['https://' + domain + '/'] })
+  const result = await send('Storage.getCookies')
   ws.close()
   return result?.cookies ?? []
 }
