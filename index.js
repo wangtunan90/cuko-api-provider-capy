@@ -16,6 +16,7 @@
  * @module index
  */
 import http from 'node:http'
+import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { getSessionToken } from './src/capy/auth.js'
@@ -349,6 +350,14 @@ function readUi() {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1')
   try {
+    if (req.method === 'GET' && url.pathname.startsWith('/ui/assets/')) {
+      const file = path.join(ROOT, 'ui', 'assets', path.basename(url.pathname))
+      if (!fs.existsSync(file)) return sendJson(res, 404, { code: 'invalid_request', message: 'not found' })
+      const ext = path.extname(file).toLowerCase()
+      const type = ext === '.png' ? 'image/png' : ext === '.jpg' ? 'image/jpeg' : ext === '.svg' ? 'image/svg+xml' : 'application/octet-stream'
+      res.writeHead(200, { 'Content-Type': type })
+      return res.end(fs.readFileSync(file))
+    }
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
       const html = readUi()
       if (html === null) return sendJson(res, 500, { code: 'internal_error', message: 'ui/index.html 缺失' })
@@ -432,10 +441,41 @@ runtime.deviceId = runtime.deviceId ?? devices?.[0]?.id ?? null
 await refreshCatalog()
 { const info = startDeviceTunnel(); if (info !== null) console.log('[capy] 无头设备 ' + info.deviceId.slice(0, 18) + '… 上线中') }
 
-if (!runtime.templateJamId) console.warn('[capy] 还没有模板会话，请在管理页点「重建模板会话」')
 
-server.listen(cfg.port, '127.0.0.1', () => {
-  console.log('[capy] Cuko Provider 运行在 http://127.0.0.1:' + cfg.port)
-  console.log('[capy] 管理页: http://127.0.0.1:' + cfg.port + '/')
-  console.log('[capy] 模型: ' + cfg.models.filter((m) => m.enabled !== false).map((m) => m.id).join(', '))
-})
+/** 默认 3100，被占用就一路往上加。 */
+function listenFrom(startPort, attempts = 60) {
+  return new Promise((resolve, reject) => {
+    let port = startPort
+    const attempt = () => {
+      const onError = (err) => {
+        server.removeListener('listening', onListening)
+        if (err.code === 'EADDRINUSE' && attempts > 0) { attempts -= 1; port += 1; attempt(); return }
+        reject(err)
+      }
+      const onListening = () => {
+        server.removeListener('error', onError)
+        resolve(port)
+      }
+      server.once('error', onError)
+      server.once('listening', onListening)
+      try { server.listen(port, '127.0.0.1') } catch (e) { onError(e) }
+    }
+    attempt()
+  })
+}
+
+/** 用系统默认浏览器打开管理页；失败只记日志。 */
+function openBrowser(url) {
+  try {
+    spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref()
+    return true
+  } catch (e) { console.warn('[capy] 打开浏览器失败：' + e.message); return false }
+}
+
+const actualPort = await listenFrom(cfg.port)
+cfg.port = actualPort
+const pageUrl = 'http://127.0.0.1:' + actualPort + '/'
+console.log('[capy] Cuko Provider 运行在 http://127.0.0.1:' + actualPort)
+console.log('[capy] 管理页: ' + pageUrl)
+console.log('[capy] 模型: ' + cfg.models.filter((m) => m.enabled !== false).map((m) => m.id).join(', '))
+if (process.env.CAPY_NO_OPEN !== '1') setTimeout(() => { if (openBrowser(pageUrl)) console.log('[capy] 已尝试打开管理页') }, 300)

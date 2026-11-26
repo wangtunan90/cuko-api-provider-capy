@@ -3,110 +3,143 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>cuko-provider-capy 管理台</title>
+<title>cuko-provider-capy</title>
 <style>
-  :root{
-    --bg:#0e1116; --panel:#161b22; --panel2:#1c232c; --line:#2a323d;
-    --fg:#e6edf3; --muted:#8b949e; --accent:#4a9eff; --ok:#3fb950; --err:#f85149; --warn:#d29922;
-  }
+  :root{--bg:#0e1116;--panel:#161b22;--panel2:#1c232c;--line:#2a323d;--fg:#e6edf3;--muted:#8b949e;
+        --accent:#4a9eff;--ok:#3fb950;--err:#f85149;--warn:#d29922}
   *{box-sizing:border-box}
-  body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
-  .wrap{max-width:1080px;margin:0 auto;padding:28px 20px 60px}
-  header{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:6px}
-  h1{font-size:20px;margin:0}
+  body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.65 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+  .wrap{max-width:960px;margin:0 auto;padding:28px 20px 70px}
+  h1{font-size:20px;margin:0 0 4px}
   .sub{color:var(--muted);font-size:13px}
   code{background:var(--panel2);padding:1px 6px;border-radius:4px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
-  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin-top:14px}
-  h2{font-size:14px;margin:0 0 12px;color:var(--muted);font-weight:600;letter-spacing:.02em}
-  .row{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
-  .grow{flex:1;min-width:160px}
-  button{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:8px 14px;font-size:13px;cursor:pointer}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px 20px;margin-top:14px}
+  h2{font-size:14px;margin:0 0 12px;color:var(--muted);font-weight:600}
+  button{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:9px 16px;font-size:13px;cursor:pointer}
   button.ghost{background:transparent;border:1px solid var(--line);color:var(--fg)}
-  button:disabled{opacity:.5;cursor:not-allowed}
-  .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--muted);margin-right:6px;vertical-align:middle}
-  .dot.ok{background:var(--ok)} .dot.err{background:var(--err)} .dot.warn{background:var(--warn)}
-  .kv{display:grid;grid-template-columns:96px 1fr;gap:6px 12px;font-size:13px}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--muted);margin-right:6px}
+  .dot.ok{background:var(--ok)}.dot.err{background:var(--err)}.dot.warn{background:var(--warn)}
+  .kv{display:grid;grid-template-columns:110px 1fr;gap:8px 14px;font-size:13px}
   .kv span:first-child{color:var(--muted)}
-  .model{display:flex;align-items:center;gap:12px;padding:12px;border:1px solid var(--line);border-radius:9px;margin-bottom:10px;background:var(--panel2)}
-  .model .name{font-weight:600}
-  .model .id{color:var(--muted);font-size:12px;font-family:ui-monospace,Consolas,monospace}
-  .model .meta{color:var(--muted);font-size:12px}
-  select{background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:7px;padding:6px 10px;font-size:13px}
+  .row{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+  /* 步骤条 */
+  .steps{display:flex;gap:6px;margin:18px 0 4px;flex-wrap:wrap}
+  .step{flex:1;min-width:110px;padding:9px 10px;border-radius:9px;border:1px solid var(--line);background:var(--panel2);
+        font-size:12.5px;color:var(--muted);text-align:center}
+  .step.cur{border-color:var(--accent);color:var(--fg);background:rgba(74,158,255,.1)}
+  .step.done{color:var(--ok);border-color:rgba(63,185,80,.4)}
+  .model{display:flex;align-items:center;gap:12px;padding:12px;border:1px solid var(--line);border-radius:9px;
+         margin-bottom:10px;background:var(--panel2)}
+  .model .name{font-weight:600}.model .id{color:var(--muted);font-size:12px;font-family:ui-monospace,Consolas,monospace}
   .tag{font-size:11.5px;padding:1px 8px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
   .tag.on{color:var(--ok);border-color:rgba(63,185,80,.4);background:rgba(63,185,80,.08)}
-  .tag.off{color:var(--muted)}
-  pre{background:var(--panel2);padding:12px;border-radius:8px;overflow:auto;font-size:12.5px;margin:0}
+  select{background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:7px;padding:6px 10px;font-size:13px}
+  .hint{color:var(--muted);font-size:12.5px;margin-top:10px}
+  .warn{color:var(--warn)}
+  figure{margin:14px 0 0}
+  figure img{width:100%;border-radius:8px;border:1px solid var(--line);display:block}
+  figcaption{color:var(--muted);font-size:12px;margin-top:6px}
+  pre{background:var(--panel2);padding:12px;border-radius:8px;overflow:auto;font-size:12.5px;margin:10px 0 0}
   .toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:var(--panel2);border:1px solid var(--line);
     padding:10px 18px;border-radius:9px;opacity:0;transition:opacity .2s;pointer-events:none;font-size:13px;max-width:80vw}
   .toast.show{opacity:1}
-  .hint{color:var(--muted);font-size:12.5px;margin-top:8px}
-  .warn{color:var(--warn)}
+  a{color:var(--accent)}
 </style>
 </head>
 <body>
 <div class="wrap">
-  <header>
-    <h1>cuko-provider-capy</h1>
-    <span class="sub" id="ver"></span>
-    <span class="sub">端点 <code id="endpoint"></code></span>
-  </header>
-  <div class="sub">一个 Capy 账号 · 多个模型 · 不需要安装 Capy 客户端</div>
+  <h1>cuko-provider-capy</h1>
+  <div class="sub">一个 Capy 账号 · 三个模型 · 不需要安装 Capy 客户端 · 端点 <code id="endpoint">—</code></div>
 
-  <div class="card">
-    <h2>账号</h2>
+  <div class="steps" id="steps"></div>
+
+  <!-- 步骤 1：登录 -->
+  <div class="card" id="pane-1">
+    <h2>第 1 步 · 登录 Capy</h2>
     <div class="kv">
       <span>登录态</span><span id="signin">—</span>
       <span>用户</span><span id="owner">—</span>
       <span>组织</span><span id="org">—</span>
-      <span>设备</span><span id="device">—</span>
     </div>
     <div class="row" style="margin-top:14px">
-      <button id="btnLaunch">启动 Capy 登录</button>
+      <button id="btnLogin">打开浏览器登录 Capy</button>
       <button class="ghost" id="btnRefresh">刷新状态</button>
     </div>
-    <div class="hint" id="loginHint"></div>
+    <div class="hint" id="hint1">登录成功后这个窗口会被自动关闭，凭据只保存在本机。</div>
   </div>
 
-  <div class="card">
-    <h2>无头设备（免安装）</h2>
+  <!-- 步骤 2：设备 -->
+  <div class="card" id="pane-2">
+    <h2>第 2 步 · 注册无头设备</h2>
     <div class="kv">
-      <span>状态</span><span id="devStatus">—</span>
+      <span>设备状态</span><span id="devStatus">—</span>
       <span>设备 ID</span><span id="devId">—</span>
     </div>
     <div class="row" style="margin-top:14px">
-      <button id="btnBrowserLogin">浏览器登录</button>
-      <button class="ghost" id="btnEnrollDevice">注册无头设备</button>
+      <button id="btnEnroll">注册无头设备</button>
       <button class="ghost" id="btnRefreshDevice">刷新</button>
     </div>
-    <div class="hint">用浏览器登录一次后，本服务会自己注册一台虚拟设备并保持在线。之后不装 Capy 客户端也能建会话，每个新对话都是独立会话（不继承任何历史）。</div>
+    <div class="hint">Capy 的免费额度要求「有设备在线」。我们注册一台虚拟设备代你在线，所以不用装 Capy 客户端。</div>
   </div>
 
-  <div class="card">
-    <h2>模型与思考强度</h2>
+  <!-- 步骤 3：模型 -->
+  <div class="card" id="pane-3">
+    <h2>第 3 步 · 选择模型与思考强度</h2>
     <div id="models"></div>
-    <div class="hint">一个账号同时对外提供这些模型。思考强度按模型自身支持的档位下发到 Capy，改完立即对下一次请求生效。</div>
+    <div class="hint">可以只启用你要用的模型。思考强度按模型自身支持的档位下发。</div>
   </div>
 
-  <div class="card">
-    <h2>调用方式</h2>
-    <div class="hint">Cuckoo 客户端里：API 地址填 <code id="ep2"></code>，协议选 <code>Cuko API (SSE)</code>，密钥留空。</div>
-    <pre id="curl" style="margin-top:12px"></pre>
+  <!-- 步骤 4：安装 Cuckoo -->
+  <div class="card" id="pane-4">
+    <h2>第 4 步 · 安装 Cuckoo Code</h2>
+    <div class="hint" style="margin-top:0">已经装过了就直接去第 5 步。</div>
+    <div class="row" style="margin-top:12px">
+      <a href="https://github.com/wangyongpeng90/cuckoo-code/releases/latest" target="_blank" rel="noopener"><button>从 GitHub 下载</button></a>
+      <button class="ghost" id="btnQQ">GitHub 打不开？加 QQ 群</button>
+    </div>
+    <div class="hint">QQ 群号：<b>250383183</b>（群文件里有安装包）</div>
+  </div>
+
+  <!-- 步骤 5：配置 -->
+  <div class="card" id="pane-5">
+    <h2>第 5 步 · 在 Cuckoo 里接入</h2>
+    <div class="hint" style="margin-top:0">
+      打开 Cuckoo → 左下角 <b>设置</b> → 左侧 <b>Cuko API</b> → <b>+ 添加模型提供商</b>
+    </div>
+    <figure>
+      <img src="/ui/assets/cuckoo-1.png" alt="Cuckoo 设置界面">
+      <figcaption>① 设置 → Cuko API → 添加模型提供商</figcaption>
+    </figure>
+    <div class="hint" style="margin-top:14px">
+      在表单里填：<br>
+      · <b>API 地址</b> <code id="ep2">—</code><br>
+      · <b>API 协议</b> 选 <code>Cuko API (SSE)</code><br>
+      · <b>API 密钥</b> 留空<br>
+      然后点右上角 <b>获取可用模型</b>，最后 <b>保存配置</b>。
+    </div>
+    <figure>
+      <img src="/ui/assets/cuckoo-2.png" alt="Cuckoo 填写 API 地址">
+      <figcaption>② 填地址 → 获取可用模型 → 保存配置</figcaption>
+    </figure>
+    <div class="hint" style="margin-top:14px">保存后回到主界面新开一个对话，选一个模型发一句话，就能看到流式回复。</div>
+    <pre id="curl"></pre>
   </div>
 </div>
 <div class="toast" id="toast"></div>
 
 <script>
-let info = null
-
 const $ = (id) => document.getElementById(id)
+let current = 1
+let state = { account: null, device: null, info: null }
+
 function toast(msg) {
   const t = $('toast'); t.textContent = msg; t.classList.add('show')
-  clearTimeout(t._timer); t._timer = setTimeout(() => t.classList.remove('show'), 2600)
+  clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove('show'), 2800)
 }
 async function api(method, path, body) {
   const res = await fetch(path, {
-    method,
-    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    method, headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
   const data = await res.json().catch(() => ({}))
@@ -114,121 +147,109 @@ async function api(method, path, body) {
   return data
 }
 
-function renderInfo(d) {
-  info = d
-  $('ver').textContent = 'v' + d.version
-  $('endpoint').textContent = d.endpoint
-  $('ep2').textContent = d.endpoint
-  renderModels(d.models)
+const STEP_NAMES = ['登录 Capy', '注册设备', '选模型', '装 Cuckoo', '接入配置']
+
+function renderSteps(doneUpTo) {
+  $('steps').innerHTML = STEP_NAMES.map((name, i) => {
+    const n = i + 1
+    const cls = n < doneUpTo ? 'step done' : (n === doneUpTo ? 'step cur' : 'step')
+    return '<div class="' + cls + '">' + n + '. ' + name + '</div>'
+  }).join('')
+}
+
+function showStep(n) {
+  current = n
+  renderSteps(n)
+  for (let i = 1; i <= 5; i += 1) {
+    $('pane-' + i).style.display = i === n ? '' : 'none'
+  }
 }
 
 function renderModels(rows) {
-  const box = $('models')
-  box.innerHTML = ''
-  for (const m of rows) {
-    const el = document.createElement('div')
-    el.className = 'model'
+  $('models').innerHTML = rows.map((m) => {
     const opts = (m.efforts.length ? m.efforts : ['default'])
       .map((e) => '<option value="' + e + '"' + (e === m.effort ? ' selected' : '') + '>' + e + '</option>').join('')
-    el.innerHTML = `
-      <div class="grow">
-        <div class="name">${m.name} <span class="tag ${m.enabled ? 'on' : 'off'}">${m.enabled ? '已启用' : '已停用'}</span></div>
-        <div class="id">${m.id}</div>
-        <div class="meta">${m.context ? '上下文 ' + Math.round(m.context / 1000) + 'K · ' : ''}最大输出 ${m.output ? Math.round(m.output / 1000) + 'K' : '—'}</div>
-      </div>
-      <label class="meta">思考强度</label>
-      <select data-id="${m.id}">${opts}</select>
-      <button class="ghost" data-toggle="${m.id}">${m.enabled ? '停用' : '启用'}</button>
-    `
-    box.appendChild(el)
-  }
-  box.querySelectorAll('select[data-id]').forEach((sel) => {
-    sel.addEventListener('change', async () => {
-      try {
-        const r = await api('PUT', '/api/models', { id: sel.dataset.id, effort: sel.value })
-        renderModels(r.models); toast('已更新思考强度')
-      } catch (e) { toast('保存失败：' + e.message) }
-    })
+    return '<div class="model">' +
+      '<div style="flex:1;min-width:150px">' +
+        '<div class="name">' + m.name + ' <span class="tag ' + (m.enabled ? 'on' : '') + '">' + (m.enabled ? '已启用' : '已停用') + '</span></div>' +
+        '<div class="id">' + m.id + '</div>' +
+      '</div>' +
+      '<label class="hint" style="margin:0">思考强度</label>' +
+      '<select data-effort="' + m.id + '">' + opts + '</select>' +
+      '<button class="ghost" data-toggle="' + m.id + '">' + (m.enabled ? '停用' : '启用') + '</button>' +
+    '</div>'
+  }).join('')
+  document.querySelectorAll('select[data-effort]').forEach((sel) => {
+    sel.onchange = async () => {
+      try { const r = await api('PUT', '/api/models', { id: sel.dataset.effort, effort: sel.value }); renderModels(r.models); toast('已保存') }
+      catch (e) { toast('保存失败：' + e.message) }
+    }
   })
-  box.querySelectorAll('button[data-toggle]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const row = info.models.find((x) => x.id === btn.dataset.toggle)
-      try {
-        const r = await api('PUT', '/api/models', { id: btn.dataset.toggle, enabled: !row.enabled })
-        info.models = r.models; renderModels(r.models); toast('已切换状态')
-      } catch (e) { toast('切换失败：' + e.message) }
-    })
+  document.querySelectorAll('button[data-toggle]').forEach((btn) => {
+    btn.onclick = async () => {
+      const row = state.info.models.find((x) => x.id === btn.dataset.toggle)
+      try { const r = await api('PUT', '/api/models', { id: btn.dataset.toggle, enabled: !row.enabled }); state.info.models = r.models; renderModels(r.models); toast('已切换') }
+      catch (e) { toast('失败：' + e.message) }
+    }
   })
 }
 
 function renderAccount(a) {
+  state.account = a
   $('signin').innerHTML = a.signedIn
-    ? '<span class="dot ok"></span>已登录' + (a.stale ? ' <span class="warn">(网络抖动，显示的是上次状态)</span>' : '')
+    ? '<span class="dot ok"></span>已登录' + (a.stale ? ' <span class="warn">(网络抖动，显示上次状态)</span>' : '')
     : '<span class="dot err"></span>未登录'
   $('owner').textContent = a.ownerName ?? '—'
   $('org').textContent = a.orgName ?? a.orgId ?? '—'
-  $('device').innerHTML = a.device
-    ? '<span class="dot ' + (a.device.connected ? 'ok' : 'err') + '"></span>' + a.device.name + (a.device.connected ? ' · 在线' : ' · 离线')
-    : '—'
-
-  const hint = $('loginHint')
-  if (!a.signedIn) {
-    hint.innerHTML = '本机没有找到 Capy 登录态。点「启动 Capy 登录」，在弹出的窗口里登录一次即可。'
-  } else if (a.device && !a.device.connected) {
-    hint.innerHTML = '<span class="warn">无头设备离线。</span>新对话会退回从模板派生；点「刷新」看隧道状态，必要时重新注册设备。'
-  } else {
-    hint.textContent = '一切就绪，可以关掉 Capy 直接用。'
-  }
-  const ep = info?.endpoint ?? 'http://127.0.0.1:3100'
-  const mid = info?.models?.[0]?.id ?? 'particle/particle-1'
-  $('curl').textContent = [
-    'curl -N ' + ep + '/v1/responses \\',
-    '  -H "Content-Type: application/json" \\',
-    '  -d \'{"cuckSessionId":"cuck_1","requestId":"req_1","model":"' + mid + '",',
-    '        "input":[{"type":"text","text":"你好"}]}\'',
-  ].join('\n')
 }
 
-async function loadDevice() {
-  try {
-    const d = await api('GET', '/api/device')
-    const label = { ready: '在线', connecting: '连接中', idle: '未启动', '未注册': '未注册' }
-    const ok = d.status === 'ready'
-    $('devStatus').innerHTML = '<span class="dot ' + (ok ? 'ok' : 'warn') + '"></span>' + (label[d.status] ?? d.status)
-    $('devId').textContent = d.deviceId ?? '（未注册）'
-  } catch (e) { $('devStatus').textContent = '读取失败' }
+function renderDevice(d) {
+  state.device = d
+  const map = { ready: ['ok', '在线'], connecting: ['warn', '连接中'], idle: ['warn', '未启动'], '未注册': ['err', '未注册'] }
+  const [cls, text] = map[d.status] ?? ['warn', d.status]
+  $('devStatus').innerHTML = '<span class="dot ' + cls + '"></span>' + text
+  $('devId').textContent = d.deviceId ?? '（未注册）'
+}
+
+function recomputeStep() {
+  const a = state.account, d = state.device
+  if (!a?.signedIn) return showStep(1)
+  if (!d?.registered || d.status !== 'ready') return showStep(2)
+  showStep(3)
 }
 
 async function load() {
   try {
-    const [i, a] = await Promise.all([api('GET', '/api/info'), api('GET', '/api/account')])
-    renderInfo(i); renderAccount(a); await loadDevice()
+    const [info, account, device] = await Promise.all([
+      api('GET', '/api/info'), api('GET', '/api/account'), api('GET', '/api/device'),
+    ])
+    state.info = info
+    $('endpoint').textContent = info.endpoint
+    $('ep2').textContent = info.endpoint
+    renderModels(info.models)
+    renderAccount(account)
+    renderDevice(device)
+    $('curl').textContent = 'curl -N ' + info.endpoint + '/v1/responses  -H "Content-Type: application/json"  -d \'{"cuckSessionId":"cuck_1","requestId":"req_1","model":"' + (info.models[0]?.id ?? '') + '","input":[{"type":"text","text":"你好"}]}\''
+    recomputeStep()
   } catch (e) { toast('加载失败：' + e.message) }
 }
 
 $('btnRefresh').onclick = load
-$('btnRefreshDevice').onclick = loadDevice
-$('btnBrowserLogin').onclick = async () => {
-  try {
-    const r = await api('POST', '/api/login/browser')
-    toast('已打开 Chrome，请在窗口里登录 capy.ai（端口 ' + r.port + '）')
-  } catch (e) { toast('打开失败：' + e.message) }
+$('btnRefreshDevice').onclick = async () => { await load(); toast('已刷新') }
+$('btnLogin').onclick = async () => {
+  try { await api('POST', '/api/login/browser'); toast('已打开浏览器，请登录 capy.ai'); }
+  catch (e) { toast('打开失败：' + e.message) }
 }
-$('btnEnrollDevice').onclick = async () => {
-  const btn = $('btnEnrollDevice'); btn.disabled = true
-  try {
-    const r = await api('POST', '/api/device/enroll')
-    toast('设备已注册：' + r.deviceId.slice(0, 20) + '…')
-    setTimeout(loadDevice, 5000)
-  } catch (e) { toast('注册失败：' + e.message) }
+$('btnEnroll').onclick = async () => {
+  const btn = $('btnEnroll'); btn.disabled = true
+  try { const r = await api('POST', '/api/device/enroll'); toast('设备已注册'); setTimeout(load, 5000) }
+  catch (e) { toast('注册失败：' + e.message) }
   finally { btn.disabled = false }
 }
-$('btnLaunch').onclick = async () => {
-  try { await api('POST', '/api/account/launch'); toast('已尝试启动 Capy，请在弹出的窗口里登录'); setTimeout(load, 4000) }
-  catch (e) { toast('启动失败：' + e.message) }
-}
+$('btnQQ').onclick = () => { navigator.clipboard?.writeText('250383183'); toast('群号 250383183 已复制') }
 
 load()
+setInterval(() => { if (current <= 2) load() }, 8000)
 </script>
 </body>
 </html>
