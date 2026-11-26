@@ -452,12 +452,21 @@ const server = http.createServer(async (req, res) => {
   }
 })
 
-await currentToken()
-const orgs = await client().listOrganizations()
-runtime.orgId = runtime.orgId ?? orgs?.[0]?.id ?? null
-const devices = await client().listDevices()
-runtime.deviceId = runtime.deviceId ?? devices?.[0]?.id ?? null
-await refreshCatalog()
+/**
+ * 启动不依赖登录态：没有任何凭据时也要把服务起起来，
+ * 否则用户没法打开管理页去登录（这是首次使用的必经路径）。
+ */
+try {
+  await currentToken()
+  const orgs = await client().listOrganizations()
+  runtime.orgId = runtime.orgId ?? orgs?.[0]?.id ?? null
+  const devices = await client().listDevices()
+  runtime.deviceId = runtime.deviceId ?? devices?.[0]?.id ?? null
+  await refreshCatalog()
+} catch (e) {
+  console.warn('[capy] 尚未登录或凭据不可用：' + String(e?.message ?? e).slice(0, 120))
+  console.warn('[capy] 打开管理页完成第 1 步即可。')
+}
 { const info = startDeviceTunnel(); if (info !== null) console.log('[capy] 无头设备 ' + info.deviceId.slice(0, 18) + '… 上线中') }
 
 
