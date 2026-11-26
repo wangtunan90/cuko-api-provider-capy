@@ -113,8 +113,9 @@ export async function* runTurnRealtime(deps, opts = {}) {
     else if (delta.type === 'turn-end') push({ kind: 'turn-end', outcome: delta.outcome })
     else if (delta.type === 'run-end') push({ kind: 'run-end', status: delta.status })
   })
-  ws.addEventListener('close', () => { closed = true; push({ kind: 'closed' }) })
+  ws.addEventListener('close', (ev) => { closed = true; logWarn('realtime', '通道关闭 code=' + ev.code + ' jam=' + jamId.slice(0, 18)); push({ kind: 'closed' }) })
   ws.addEventListener('error', () => { closed = true; push({ kind: 'closed' }) })
+  logInfo('realtime', 'WS 已连接并发送订阅 jam=' + jamId.slice(0, 18))
 
   ws.send(JSON.stringify({ type: 'auth', token }))
   await sleep(AUTH_DELAY_MS)
@@ -176,6 +177,7 @@ export async function* runTurnRealtime(deps, opts = {}) {
           }
         } else if (ev.type === 'finish' || ev.type === 'step-finish') {
           if (ev.usage) usage = ev.usage
+        if (ev.type === 'finish') logInfo('realtime', 'finish 输出=' + emitted.length + '字 usage=' + JSON.stringify(ev.usage ?? null))
           if (ev.type === 'finish') finished = true
         }
       } else if (item.kind === 'turn-end' || item.kind === 'run-end') {

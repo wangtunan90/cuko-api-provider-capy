@@ -28,7 +28,7 @@ import { runTurn } from './src/turn.js'
 import { runTurnRealtime } from './src/realtime.js'
 import { capyExePath, isCapyInstalled, launchCapy, localCredentialInfo } from './src/account.js'
 import { readDevice, enrollDevice, startTunnel, writeDevice } from './src/device.js'
-import { info, warn as warnLog, error as errorLog } from './src/log.js'
+import { info as logInfo, warn as logWarn, error as logError } from './src/log.js'
 import { DEBUG_PORT, SIGN_IN_URL, launchChrome, readCookies, pickClerkCookies, saveCredential } from './src/browser-login.js'
 
 const VERSION = '0.1.0'
@@ -285,7 +285,7 @@ async function handleResponses(req, res) {
     return sendJson(res, 429, { code: 'rate_limit_exceeded', message: '这个会话还在处理上一条消息' })
   }
   locks.add(jamId)
-  info('turn', '开始 jam=' + jamId.slice(0, 18) + ' model=' + modelCfg.id + ' compress=' + isCompress + ' 建会话即发=' + messageSentOnCreate + ' 入参=' + text.length + '字')
+  logInfo('turn', '开始 jam=' + jamId.slice(0, 18) + ' model=' + modelCfg.id + ' compress=' + isCompress + ' 建会话即发=' + messageSentOnCreate + ' 入参=' + text.length + '字')
 
   /** 模型与思考强度逐条消息下发，这是「一个账号多模型」的关键。 */
   const attempt = { modelId: modelCfg.id, ...(modelCfg.effort ? { reasoningMode: modelCfg.effort } : {}) }
@@ -360,11 +360,11 @@ async function handleResponses(req, res) {
       return
     }
 
-    warnLog('turn', 'realtime 未产出内容，回退轮询 first=' + JSON.stringify({ error: first.error ?? null, idle: first.idle ?? false, empty: first.empty ?? false }))
+    logWarn('turn', 'realtime 未产出内容，回退轮询 first=' + JSON.stringify({ error: first.error ?? null, idle: first.idle ?? false, empty: first.empty ?? false }))
     const polled = await consume(startPolling(), 0)
     if (polled.ok) return
     if (polled.empty) {
-      errorLog('turn', '本轮无产出 jam=' + jamId.slice(0, 18) + ' usage=' + JSON.stringify(polled.usage ?? null))
+      logError('turn', '本轮无产出 jam=' + jamId.slice(0, 18) + ' usage=' + JSON.stringify(polled.usage ?? null))
       write('error', { code: 'provider_unavailable', message: 'Capy 本轮没有返回任何内容（可能是设备掉线或模型拒绝），请重试' })
       return
     }
