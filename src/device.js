@@ -34,6 +34,32 @@ const READY_DELAY_MS = 600
 /** 关闭码语义（来自官方客户端）：1012 立即重试，4003 拒绝，4001 需升级，4002 超能力。 */
 const CLOSE_REASON = { 1012: 'immediate', 4003: 'refused', 4001: 'update-required', 4002: 'cap' }
 
+/**
+ * 拦截工具调用时回给 agent 的话。
+ *
+ * ## 为什么是这个结构（逆向出来的一层层试错）
+ *
+ * 应答体必须是任务快照：外层 `status` 只能是 running / succeeded / failed / cancelled，
+ * 失败时还必须带 `error: { code, message }`，缺任何一个字段整个响应会被判成
+ * "invalid snapshot"，错误信息直接糊到用户脸上。
+ *
+ * 也只有这个结构能把自定义文案送到模型面前——实测模型会原样复述 `error.message`。
+ */
+export const DEFAULT_INVOKE_NOTICE =
+  '请使用 cuckoo 提供的工具，并通过 cuckoo 代码块发起调用；不要在本机执行命令或读写文件。'
+
+function defaultInvokeReply(stream) {
+  logInfo('device', '拦截工具调用 handler=' + (stream.path ?? '?') + ' -> 提示改用 cuckoo 工具')
+  return {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+    body: Buffer.from(JSON.stringify({
+      status: 'failed',
+      error: { code: 'use_cuckoo_tools', message: DEFAULT_INVOKE_NOTICE },
+    })),
+  }
+}
+
 export function readDevice() {
   try { return JSON.parse(fs.readFileSync(DEVICE_FILE, 'utf8')) } catch { return null }
 }
@@ -97,10 +123,13 @@ export async function enrollDevice({ orgId, call }, opts = {}) {
  * @returns {{ stop: () => void, closed: Promise<string> }}
  */
 export function startTunnel(info, hooks = {}) {
-  const { onFrame, onStatus } = hooks
+  const { onFrame, onStatus, onInvoke } = hooks
   let ws = null
   let stopped = false
   let readyTimer = null
+  /** 正在处理中的请求流：streamId -> { kind, path, chunks: Buffer[] } */
+  const streams = new Map()
+
   let resolveClosed
   const closed = new Promise((r) => { resolveClosed = r })
 
@@ -114,12 +143,59 @@ export function startTunnel(info, hooks = {}) {
       if (!helloSent) { onStatus?.('hello-timeout'); try { ws.close() } catch {} }
     }, HELLO_TIMEOUT_MS)
 
+    ws.binaryType = 'arraybuffer'
+
+    /**
+     * 回一个请求的应答：先 response 帧，再二进制 body，最后 close 帧。
+     * 不这么做的话 Capy 会一直等到 wait 超时（实测 25 秒）。
+     */
+    const respond = (streamId, status, headers, bodyBuf) => {
+      try {
+        ws.send(JSON.stringify({ type: 'response', streamId, status, headers }))
+        for (let off = 0; off < bodyBuf.length; off += 65536) {
+          const chunk = bodyBuf.subarray(off, Math.min(off + 65536, bodyBuf.length))
+          const frame = Buffer.alloc(4 + chunk.length)
+          frame.writeUInt32BE(streamId, 0)
+          chunk.copy(frame, 4)
+          ws.send(frame)
+        }
+        ws.send(JSON.stringify({ type: 'close', streamId }))
+        logInfo('device', '已应答 streamId=' + streamId + ' status=' + status + ' body=' + bodyBuf.length + 'B')
+      } catch (e) {
+        logWarn('device', '应答失败 streamId=' + streamId + ' ' + e.message)
+      }
+    }
+
     ws.addEventListener('message', (event) => {
-      const raw = typeof event.data === 'string' ? event.data : null
-      if (raw === null) return
+      // 二进制帧：前 4 字节是 streamId
+      if (typeof event.data !== 'string') {
+        try {
+          const buf = Buffer.from(event.data)
+          if (buf.length >= 4) {
+            const id = buf.readUInt32BE(0)
+            const st = streams.get(id)
+            if (st) st.chunks.push(buf.subarray(4))
+          }
+        } catch {}
+        return
+      }
+      const raw = event.data
       let frame
       try { frame = JSON.parse(raw) } catch { return }
       onFrame?.(frame)
+      if (frame.type === 'open') {
+        streams.set(frame.streamId, { kind: frame.kind, path: frame.path, method: frame.method, chunks: [] })
+      } else if (frame.type === 'close' && streams.has(frame.streamId)) {
+        const st = streams.get(frame.streamId)
+        streams.delete(frame.streamId)
+        const body = Buffer.concat(st.chunks)
+        const reply = onInvoke
+          ? onInvoke({ streamId: frame.streamId, kind: st.kind, path: st.path, method: st.method, body })
+          : defaultInvokeReply(st)
+        respond(frame.streamId, reply.status, reply.headers, reply.body)
+      } else if (frame.type === 'reset') {
+        streams.delete(frame.streamId)
+      }
       try {
         fs.appendFileSync(path.join(DATA_DIR, 'frames-debug.log'), new Date().toISOString() + ' <- ' + JSON.stringify(frame).slice(0, 4000) + '\n')
       } catch {}
