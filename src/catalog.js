@@ -22,9 +22,10 @@ const FALLBACK_EFFORTS = Object.freeze({
 })
 
 export const DEFAULT_EFFORT = Object.freeze({
-  'deepseek/deepseek-v4.1-flash-ads': 'high',
-  'zai/glm-5.3-flash-ads': 'high',
-  'particle/particle-1': 'medium',
+  // 默认给最强档
+  'deepseek/deepseek-v4.1-flash-ads': 'max',
+  'zai/glm-5.3-flash-ads': 'max',
+  'particle/particle-1': 'high',
 })
 
 /**

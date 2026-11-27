@@ -77,9 +77,9 @@ export const DEFAULT_CONFIG = Object.freeze({
    * effort 为空表示用模型自己的默认档。
    */
   models: [
-    { id: 'deepseek/deepseek-v4.1-flash-ads', name: 'DeepSeek V4.1 Flash', enabled: true, effort: 'high' },
-    { id: 'zai/glm-5.3-flash-ads', name: 'GLM-5.3-Flash', enabled: true, effort: 'high' },
-    { id: 'particle/particle-1', name: 'Particle-1', enabled: true, effort: 'medium' },
+    { id: 'deepseek/deepseek-v4.1-flash-ads', name: 'DeepSeek V4.1 Flash', enabled: true, effort: 'max' },
+    { id: 'zai/glm-5.3-flash-ads', name: 'GLM-5.3-Flash', enabled: true, effort: 'max' },
+    { id: 'particle/particle-1', name: 'Particle-1', enabled: true, effort: 'high' },
   ],
   /** 引导是否已完成。存服务端，换浏览器/换端口都不会丢。 */
   onboarded: false,
