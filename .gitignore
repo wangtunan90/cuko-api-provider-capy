@@ -8,3 +8,4 @@ _wb/
 .DS_Store
 
 dist/
+build/
