@@ -662,6 +662,37 @@ function resolveDefaultBrowserExe() {
   return null
 }
 
+/**
+ * 用独立 profile 起一个全新浏览器实例（参考项目 cuko-api-quick 的做法）。
+ *
+ * 为什么需要：如果用户当前的 Chrome 是**以管理员身份运行**的，
+ * 普通权限的程序既不能把 URL 交接给它（Windows 禁止低权限→高权限传递），
+ * ShellExecute 那几种方式也会静默失败。
+ * 自己起一个实例就不存在交接问题——像参考项目那样。
+ */
+function launchBrowserWithProfile(url) {
+  const exe = resolveDefaultBrowserExe()
+  if (exe === null) return false
+  const profile = path.join(DATA_DIR, 'browser-profile')
+  try { fs.mkdirSync(profile, { recursive: true }) } catch {}
+  try {
+    const child = spawn(exe, [
+      '--user-data-dir=' + profile,
+      '--no-first-run',
+      '--no-default-browser-check',
+      url,
+    ], { detached: true, stdio: 'ignore', windowsHide: false })
+    child.on('error', (e) => logWarn('browser', '独立实例启动报错：' + String(e?.message ?? e)))
+    child.on('exit', (code) => logInfo('browser', '独立实例子进程退出 code=' + code))
+    child.unref()
+    logInfo('browser', '用独立 profile 启动 ' + exe)
+    return true
+  } catch (e) {
+    logWarn('browser', '独立实例启动失败：' + String(e?.message ?? e).slice(0, 120))
+    return false
+  }
+}
+
 /** 直接拉起浏览器（不经外壳），失败返回 false。 */
 function countBrowserProcesses() {
   try {
@@ -698,6 +729,8 @@ async function openBrowser(url, opts = {}) {
   // 之前用 execSync + stdio:'ignore' 把子进程标准流全断开，start 会静默失效。
   const strategies = [
     ['direct', () => { if (!launchBrowserDirect(clean)) throw new Error('未能从注册表解析默认浏览器') }],
+    // 独立实例：不受"现有 Chrome 以管理员运行"影响，优先级仅次于 direct
+    ['profile', () => { if (!launchBrowserWithProfile(clean)) throw new Error('无法用独立 profile 启动浏览器') }],
     ['start', () => new Promise((resolve, reject) => {
       exec('start "" "' + clean + '"', { windowsHide: true, timeout: 8000 }, (err, stdout, stderr) => {
         if (err) reject(new Error(String(err.message ?? err).split('\n')[0] + (stderr ? ' | ' + String(stderr).slice(0, 80) : '')))
