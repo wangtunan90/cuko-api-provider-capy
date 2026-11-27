@@ -470,6 +470,7 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1')
   // 访问日志：排查"浏览器到底有没有打开"这类问题时，它是唯一可靠证据
   if (!url.pathname.startsWith('/ui/assets/')) logInfo('http', req.method + ' ' + url.pathname)
+  if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) pageLoadedAt = Date.now()
   try {
     if (req.method === 'GET' && url.pathname.startsWith('/ui/assets/')) {
       const assetName = path.basename(url.pathname)
@@ -588,6 +589,9 @@ const server = http.createServer(async (req, res) => {
 
 
 
+/** 管理页被真正加载过几次；用来验证"浏览器到底开没开"。 */
+let pageLoadedAt = 0
+
 /** 默认 3100，被占用就一路往上加。 */
 function listenFrom(startPort, attempts = 60) {
   return new Promise((resolve, reject) => {
@@ -617,7 +621,7 @@ function listenFrom(startPort, attempts = 60) {
  * 打包成 exe 后就出现过「日志说已打开、其实没打开」。
  * 这里改成同步执行并逐个兜底，失败原因一定落到日志里。
  */
-function openBrowser(url) {
+async function openBrowser(url) {
   // 顺序照抄参考项目 cuko-api-quick/bridge/open-browser.js：start → rundll32 → powershell。
   // 不能把 rundll32 放前面：它会立刻返回 0 但什么都不做，后面的 start 就永远轮不到。
   // start 的第一个空参数是窗口标题占位，省了的话 URL 会被当成标题、打不开。
@@ -627,14 +631,25 @@ function openBrowser(url) {
     ['rundll32', () => execFileSync('rundll32.exe', ['url.dll,FileProtocolHandler', clean], { stdio: 'ignore', windowsHide: true, timeout: 8000 })],
     ['powershell', () => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', 'Start-Process "' + clean + '"'], { stdio: 'ignore', windowsHide: true, timeout: 12000 })],
   ]
+  // 不只"发出命令"，还要确认页面真被访问了。
+  // rundll32 这类命令会静默返回成功却什么都不做，只靠返回值判断会误判。
   for (const [name, run] of strategies) {
+    const since = Date.now()
     try {
       run()
-      logInfo('browser', '已用 ' + name + ' 打开管理页')
-      return true
     } catch (e) {
-      logWarn('browser', '用 ' + name + ' 打开失败：' + String(e?.message ?? e).split('\n')[0].slice(0, 120))
+      logWarn('browser', name + ' 执行失败：' + String(e?.message ?? e).split('\n')[0].slice(0, 120))
+      continue
     }
+    const deadline = Date.now() + 4000
+    while (Date.now() < deadline) {
+      if (pageLoadedAt > since) {
+        logInfo('browser', name + ' 生效，管理页已加载')
+        return true
+      }
+      await new Promise((r) => setTimeout(r, 250))
+    }
+    logWarn('browser', name + ' 执行了但页面没有被访问，换下一种方式')
   }
   logWarn('browser', '自动打开浏览器全部失败，请手动访问 ' + url)
   return false
@@ -727,7 +742,7 @@ async function boot() {
   console.log('[capy] Cuko Provider 运行在 http://127.0.0.1:' + actualPort)
   console.log('[capy] 管理页: ' + pageUrl)
   console.log('[capy] 模型: ' + cfg.models.filter((m) => m.enabled !== false).map((m) => m.id).join(', '))
-  if (process.env.CAPY_NO_OPEN !== '1') setTimeout(() => { openBrowser(pageUrl) }, 300)
+  if (process.env.CAPY_NO_OPEN !== '1') setTimeout(() => { void openBrowser(pageUrl) }, 300)
 }
 
 boot().catch((e) => {
