@@ -1,75 +1,93 @@
 # cuko-provider-capy
 
-把 [Capy](https://capy.ai) 云端 agent 接成 **Cuko API** 的本地 Provider。
+把 [Capy](https://capy.ai) 的云端 agent 接成 **Cuko API** 的本地 Provider。
 
-**不用启动 capy.exe。** 模型在 Capy 云端跑，本地只是一个转接器。
+**不需要启动 Capy 桌面客户端。** 模型在 Capy 云端跑，本地只做协议转接。
 
-```
+\`\`\`
 Cuko 客户端 ──HTTP/SSE──▶ 本服务 ──HTTPS──▶ api.capy.ai
-```
+\`\`\`
 
-## 快速开始
+## 特性
 
-```bash
-# 1. 首次：建模板会话（这一步需要 capy.exe 在线，因为要在你设备上建目录）
-npm run bootstrap
+- **一个 Capy 账号 → 三个模型**：DeepSeek V4.1 Flash、GLM-5.3-Flash、Particle-1
+- 每个模型可单独启停、单独设置**思考强度**（low / medium / high / max）
+- 实现 Cuko API 契约：\`GET /v1/models\`、\`POST /v1/responses\`（SSE）
+- **拦截 Capy 的工具调用**并回话术，引导模型改用 Cuko 侧的工具
+- 5 步图形化引导：登录 → 注册设备 → 选模型 → 装 Cuckoo → 接入配置
 
-# 2. 启动
-npm start
-# -> http://127.0.0.1:3100
-```
+## 使用
 
-之后就可以关掉 capy.exe 了。
+### 方式一：单文件 exe（推荐给最终用户）
 
-## 管理页
+下载 Release 里的 \`cuko-provider-capy.exe\`，放到**有写权限**的目录（不要放 Program Files），双击运行。
 
-浏览器打开 `http://127.0.0.1:3100/`：
+- 浏览器会自动打开管理页 \`http://127.0.0.1:3100/\`
+- 首次运行会提示「Windows 已保护你的电脑」，这是未签名程序的默认提示，
+  点**更多信息 → 仍要运行**即可
 
-![管理台](_analysis/admin4.png)
+### 方式二：源码运行（开发）
 
-- 账号状态、设备在线情况、模板会话
-- **一个账号三个模型**，每个可单独启停、单独设思考强度
-- 一键「启动 Capy 登录」（仅首次登录与重建模板时需要）
+\`\`\`bash
+git clone https://github.com/wangtunan90/cuko-api-provider-capy.git
+cd cuko-api-provider-capy
+node index.js          # 需要 Node.js >= 22
+\`\`\`
 
-## 流式与思考
+## 数据目录
 
-SSE 的 `message` 帧同时支持两个增量字段：
+所有状态都在 exe / 源码旁边的 \`cuko-api-provider-capy-data/\`：
 
-```text
+| 文件 | 内容 |
+|---|---|
+| \`config.json\` | 端口、模型与思考强度、拦截话术、引导完成标记 |
+| \`credential.json\` | Capy 登录凭据（浏览器登录流程写入） |
+| \`device.json\` | 无头设备凭据 |
+| \`sessions.json\` | Cuko 会话 → Capy 线程映射 |
+| \`logs/\` | 运行日志，排查问题就看这里 |
+
+可用环境变量覆盖：
+
+- \`CUKO_DATA_DIR\`：数据目录
+- \`CUKO_PORT\` / \`CUKO_HTTP_PORT\`：监听端口
+- \`CAPY_NO_OPEN=1\`：启动时不自动打开浏览器（CI 用）
+
+## 接口
+
+\`\`\`bash
+curl http://127.0.0.1:3100/v1/models
+
+curl -N http://127.0.0.1:3100/v1/responses \\
+  -H "Content-Type: application/json" \\
+  -d '{"cuckSessionId":"c1","requestId":"r1","model":"particle/particle-1","input":[{"type":"text","text":"你好"}]}'
+\`\`\`
+
+SSE 帧格式：
+
+\`\`\`text
 event: message
 data: {"output":["正文增量"],"think":"思考增量"}
-```
 
-思考内容走 `think`，和参考项目 `cuko-api-quick` 的约定一致。
+event: done
+data: {"finishReason":"stop","usage":{...}}
+\`\`\`
 
-## 端点
+## 构建
 
-| 方法 | 路径 | 说明 |
-|---|---|---|
-| GET | `/v1/models` | 模型列表 |
-| POST | `/v1/responses` | Cuko 流式对话（SSE） |
-| GET | `/api/health` | 健康检查 |
+\`\`\`bash
+npm run build:exe     # 生成 dist/cuko-provider-capy.exe（约 99 MB，自带 Node 运行时）
+npm run smoke         # 冒烟测试：启动 exe 并请求接口
+\`\`\`
 
-## 客户端配置
-
-- API 地址：`http://127.0.0.1:3100`
-- API 协议：`Cuko API (SSE)`
-- API 密钥：留空
-
-## 前提条件
-
-- 这台机器上的 Capy 桌面端**登录过一次**（登录态存在 `%APPDATA%\Capy`，用 Windows DPAPI 加密，只有同一个 Windows 用户能解）
-- Node.js >= 22
+打 \`v*\` tag 会触发 GitHub Actions：构建 → 冒烟测试 → 发布 Release。
 
 ## 已知限制
 
-- 模型是 Capy 的 agent，不是裸模型：它有自己的系统提示词、会调工具、回复走 `message_user`
-- 流式取决于模型走哪条通道：普通文本回答是逐 token；走 `message_user` 工具时正文整块下发。
-  在会话开头要求"直接用文本回答"可稳定拿到逐 token。
-- 文件/图片输入暂未支持
-- 免费模型有账号级限流
+- exe 未签名，首次运行会有 SmartScreen 提示
+- 无头设备无法真正执行 Capy 的工具调用，因此本服务会拦截并回话术
+- 目前只在 Windows 上验证过
 
-## 文档
+## 免责声明
 
-- [CUCKOO.md](CUCKOO.md) — 项目说明与踩坑清单
-- [docs/capy-protocol.md](docs/capy-protocol.md) — Capy 接口实测结论
+本项目通过非官方协议与 Capy 通信，与 Capy 官方无任何关联。
+请仅在你拥有或获得明确授权的账号上使用，并遵守相关服务条款。
