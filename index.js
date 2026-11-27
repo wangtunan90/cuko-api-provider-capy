@@ -388,6 +388,24 @@ async function handleResponses(req, res) {
       pollIntervalMs: cfg.pollIntervalMs, timeoutMs: cfg.turnTimeoutMs, signal: abort.signal, send, fromScratch: true,
     })
 
+    /**
+     * 发送正文增量。
+     *
+     * Capy 有两条交付路径：text-delta 是逐字流，message_user 工具调用则是
+     * 参数 JSON 一次性到达。后者会让 Cuckoo 那边"憋一大段突然出现"，
+     * 所以这里对超长块做本地切片，按 24 字一帧、间隔 12ms 铺开。
+     *
+     * 平滑成本很低：1000 字约 42 帧、多花 0.5 秒，换的是可感知的流式效果。
+     */
+    const emitText = async (text) => {
+      const SLICE = 24
+      if (text.length <= 60) { emit({ output: [text] }); return }
+      for (let i = 0; i < text.length; i += SLICE) {
+        emit({ output: [text.slice(i, i + SLICE)] })
+        if (i + SLICE < text.length) await new Promise((r) => setTimeout(r, 12))
+      }
+    }
+
     /** 消费一条产出流，统一把增量写进 SSE。 */
     const consume = async (gen, idleGiveUpMs = 0) => {
       let emitted = false
@@ -395,7 +413,7 @@ async function handleResponses(req, res) {
       let chars = 0
       const t0 = Date.now()
       for await (const chunk of gen) {
-        if (chunk.type === 'delta') { emitted = true; sawAny = true; chars += chunk.text.length; emit({ output: [chunk.text] }) }
+        if (chunk.type === 'delta') { emitted = true; sawAny = true; chars += chunk.text.length; await emitText(chunk.text) }
         else if (chunk.type === 'think') { sawAny = true; emit({ think: chunk.text }) }
         else if (chunk.type === 'done') {
           logInfo('turn', '完成 jam=' + jamId.slice(0, 18) + ' 正文=' + chars + '字 耗时=' + (Date.now() - t0) + 'ms')
