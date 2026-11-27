@@ -16,7 +16,7 @@
  * @module index
  */
 import http from 'node:http'
-import { execFileSync, execSync, spawn } from 'node:child_process'
+import { execFileSync, exec, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { getSessionToken } from './src/capy/auth.js'
@@ -675,9 +675,16 @@ async function openBrowser(url) {
   // 不能把 rundll32 放前面：它会立刻返回 0 但什么都不做，后面的 start 就永远轮不到。
   // start 的第一个空参数是窗口标题占位，省了的话 URL 会被当成标题、打不开。
   const clean = url.replace(/"/g, '')
+  // start 用异步 exec（stdio 走管道），与参考项目 cuko-api-quick 完全一致。
+  // 之前用 execSync + stdio:'ignore' 把子进程标准流全断开，start 会静默失效。
   const strategies = [
     ['direct', () => { if (!launchBrowserDirect(clean)) throw new Error('未能从注册表解析默认浏览器') }],
-    ['start', () => execSync('start "" "' + clean + '"', { stdio: 'ignore', windowsHide: true, timeout: 8000 })],
+    ['start', () => new Promise((resolve, reject) => {
+      exec('start "" "' + clean + '"', { windowsHide: true, timeout: 8000 }, (err, stdout, stderr) => {
+        if (err) reject(new Error(String(err.message ?? err).split('\n')[0] + (stderr ? ' | ' + String(stderr).slice(0, 80) : '')))
+        else resolve()
+      })
+    })],
     ['rundll32', () => execFileSync('rundll32.exe', ['url.dll,FileProtocolHandler', clean], { stdio: 'ignore', windowsHide: true, timeout: 8000 })],
     ['powershell', () => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', 'Start-Process "' + clean + '"'], { stdio: 'ignore', windowsHide: true, timeout: 12000 })],
   ]
@@ -686,7 +693,7 @@ async function openBrowser(url) {
   for (const [name, run] of strategies) {
     const since = Date.now()
     try {
-      run()
+      await run()
     } catch (e) {
       logWarn('browser', name + ' 执行失败：' + String(e?.message ?? e).split('\n')[0].slice(0, 120))
       continue
