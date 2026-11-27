@@ -32,7 +32,19 @@ import { readDevice, enrollDevice, startTunnel, writeDevice } from './src/device
 import { info as logInfo, warn as logWarn, error as logError } from './src/log.js'
 import { DEBUG_PORT, SIGN_IN_URL, launchChrome, readCookies, pickClerkCookies, saveCredential } from './src/browser-login.js'
 
-const VERSION = '0.1.0'
+/**
+ * 版本号。
+ *
+ * 打包后读不到 package.json，所以由构建脚本用 esbuild define 注入；
+ * 直接跑 node 时读 package.json。
+ */
+const VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : readPackageVersion()
+
+function readPackageVersion() {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version ?? '0.0.0'
+  } catch { return '0.0.0' }
+}
 let cfg = loadConfig()
 
 /** token 只有 60 秒寿命，提前换新。 */
@@ -605,7 +617,15 @@ function listenFrom(startPort, attempts = 60) {
     const attempt = () => {
       const onError = (err) => {
         server.removeListener('listening', onListening)
-        if (err.code === 'EADDRINUSE' && attempts > 0) { attempts -= 1; port += 1; attempt(); return }
+        // Windows 上端口被占用有时抛 EACCES 而不是 EADDRINUSE，两种都要继续往上试
+        const busy = err.code === 'EADDRINUSE' || err.code === 'EACCES'
+        if (busy && attempts > 0) {
+          attempts -= 1
+          port += 1
+          try { server.close() } catch {}
+          setTimeout(attempt, 50)
+          return
+        }
         reject(err)
       }
       const onListening = () => {
@@ -620,13 +640,6 @@ function listenFrom(startPort, attempts = 60) {
   })
 }
 
-/**
- * 用系统默认浏览器打开管理页。
- *
- * 用 spawn + unref 时失败了也拿不到任何反馈（父进程早已退出），
- * 打包成 exe 后就出现过「日志说已打开、其实没打开」。
- * 这里改成同步执行并逐个兜底，失败原因一定落到日志里。
- */
 /**
  * 用系统默认浏览器打开管理页。
  *
@@ -785,8 +798,20 @@ async function boot() {
 
   // 先起服务、先开页面，身份刷新放后台。
   // 之前先 await refreshIdentity 再 listen，光启动就要 5 秒才见浏览器。
-  const actualPort = await listenFrom(cfg.port)
+  const wantPort = cfg.port
+  const actualPort = await listenFrom(wantPort)
   cfg.port = actualPort
+  // 端口被占用而自动 +1 时，把新端口记下来：下次启动就用它，
+  // 否则每次都要从 3100 重新往上试，Cuckoo 那边的地址也得跟着改。
+  if (actualPort !== wantPort) {
+    try {
+      saveConfig({ port: actualPort })
+      console.log('[capy] 端口 ' + wantPort + ' 被占用，改用 ' + actualPort + ' 并已记住')
+      logInfo('boot', '端口从 ' + wantPort + ' 改到 ' + actualPort + '（已写入 config.json）')
+    } catch (e) {
+      logWarn('boot', '记录端口失败：' + String(e?.message ?? e).slice(0, 100))
+    }
+  }
   const pageUrl = 'http://127.0.0.1:' + actualPort + '/'
   console.log('[capy] Cuko Provider 运行在 http://127.0.0.1:' + actualPort)
   console.log('[capy] 管理页: ' + pageUrl)

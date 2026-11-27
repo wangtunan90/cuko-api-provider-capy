@@ -85,7 +85,14 @@ function loadConfig() {
     fs2.writeFileSync(CONFIG_FILE, JSON.stringify(DEFAULT_CONFIG, null, 2), "utf8");
     return { ...DEFAULT_CONFIG };
   }
-  const stored = JSON.parse(fs2.readFileSync(CONFIG_FILE, "utf8"));
+  let stored;
+  try {
+    const raw = fs2.readFileSync(CONFIG_FILE, "utf8").replace(/^\uFEFF/, "");
+    stored = JSON.parse(raw);
+  } catch (e) {
+    console.warn("[capy] config.json \u89E3\u6790\u5931\u8D25\uFF0C\u6539\u7528\u9ED8\u8BA4\u914D\u7F6E\uFF1A" + String(e?.message ?? e).slice(0, 100));
+    stored = {};
+  }
   const merged = { ...DEFAULT_CONFIG, ...stored };
   if (Array.isArray(stored.models) && stored.models.length > 0) {
     merged.models = stored.models.map((m) => {
@@ -1226,7 +1233,7 @@ function saveCredential(cred) {
 }
 
 // index.js
-var VERSION = "0.1.0";
+var VERSION = true ? "0.0.2" : readPackageVersion();
 var cfg = loadConfig();
 var tokenState = { jwt: null, at: 0 };
 async function currentToken(force = false) {
@@ -1783,10 +1790,15 @@ function listenFrom(startPort, attempts = 60) {
     const attempt = () => {
       const onError = (err) => {
         server.removeListener("listening", onListening);
-        if (err.code === "EADDRINUSE" && attempts > 0) {
+        const busy = err.code === "EADDRINUSE" || err.code === "EACCES";
+        if (busy && attempts > 0) {
           attempts -= 1;
           port += 1;
-          attempt();
+          try {
+            server.close();
+          } catch {
+          }
+          setTimeout(attempt, 50);
           return;
         }
         reject(err);
@@ -1954,8 +1966,18 @@ async function boot() {
     if (process.env.CAPY_NO_OPEN !== "1") await openBrowser(url, { verify: false });
     return;
   }
-  const actualPort = await listenFrom(cfg.port);
+  const wantPort = cfg.port;
+  const actualPort = await listenFrom(wantPort);
   cfg.port = actualPort;
+  if (actualPort !== wantPort) {
+    try {
+      saveConfig({ port: actualPort });
+      console.log("[capy] \u7AEF\u53E3 " + wantPort + " \u88AB\u5360\u7528\uFF0C\u6539\u7528 " + actualPort + " \u5E76\u5DF2\u8BB0\u4F4F");
+      info("boot", "\u7AEF\u53E3\u4ECE " + wantPort + " \u6539\u5230 " + actualPort + "\uFF08\u5DF2\u5199\u5165 config.json\uFF09");
+    } catch (e) {
+      warn("boot", "\u8BB0\u5F55\u7AEF\u53E3\u5931\u8D25\uFF1A" + String(e?.message ?? e).slice(0, 100));
+    }
+  }
   const pageUrl = "http://127.0.0.1:" + actualPort + "/";
   console.log("[capy] Cuko Provider \u8FD0\u884C\u5728 http://127.0.0.1:" + actualPort);
   console.log("[capy] \u7BA1\u7406\u9875: " + pageUrl);

@@ -27,10 +27,12 @@ for (const dir of [BUILD, DIST]) fs.rmSync(dir, { recursive: true, force: true }
 fs.mkdirSync(BUILD, { recursive: true })
 fs.mkdirSync(DIST, { recursive: true })
 
-console.log('[1/3] esbuild 打包为 ESM …')
+const appVersion = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version
+console.log('[1/3] esbuild 打包为 ESM …（版本 ' + appVersion + '）')
 execSync([
   'npx --yes esbuild@0.25.0 index.js',
   '--bundle --platform=node --format=esm --target=node22',
+  '--define:__APP_VERSION__=' + JSON.stringify(JSON.stringify(appVersion)),
   '--outfile=' + JSON.stringify(BUNDLE),
   '--log-level=warning',
 ].join(' '), { cwd: ROOT, stdio: 'inherit' })

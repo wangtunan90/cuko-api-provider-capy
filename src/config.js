@@ -100,7 +100,16 @@ export function loadConfig() {
     fs.writeFileSync(CONFIG_FILE, JSON.stringify(DEFAULT_CONFIG, null, 2), 'utf8')
     return { ...DEFAULT_CONFIG }
   }
-  const stored = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'))
+  // 记事本保存会带 BOM，直接 JSON.parse 会抛 Unexpected token；
+  // 配置坏了不该让整个程序起不来，退化成默认值并警告。
+  let stored
+  try {
+    const raw = fs.readFileSync(CONFIG_FILE, 'utf8').replace(/^\uFEFF/, '')
+    stored = JSON.parse(raw)
+  } catch (e) {
+    console.warn('[capy] config.json 解析失败，改用默认配置：' + String(e?.message ?? e).slice(0, 100))
+    stored = {}
+  }
   const merged = { ...DEFAULT_CONFIG, ...stored }
   // 按 id 合并模型配置，保留用户改过的 effort / enabled，同时吃到新默认值
   if (Array.isArray(stored.models) && stored.models.length > 0) {
