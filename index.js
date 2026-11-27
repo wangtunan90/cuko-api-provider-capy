@@ -471,6 +471,10 @@ const server = http.createServer(async (req, res) => {
   // 访问日志：排查"浏览器到底有没有打开"这类问题时，它是唯一可靠证据
   if (!url.pathname.startsWith('/ui/assets/')) logInfo('http', req.method + ' ' + url.pathname)
   if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) pageLoadedAt = Date.now()
+  // 有 /api/* 说明浏览器里已经有一个活着的管理页。
+  // Chrome 对"已经打开的同一地址"会切标签而不重新加载，此时收不到 GET /，
+  // 但页面显然是可用的——不能因此判定"没打开"。
+  if (url.pathname.startsWith('/api/')) apiSeenAt = Date.now()
   try {
     if (req.method === 'GET' && url.pathname.startsWith('/ui/assets/')) {
       const assetName = path.basename(url.pathname)
@@ -591,6 +595,8 @@ const server = http.createServer(async (req, res) => {
 
 /** 管理页被真正加载过几次；用来验证"浏览器到底开没开"。 */
 let pageLoadedAt = 0
+/** 最近一次收到 /api/* 的时间（说明浏览器里有活页面）。 */
+let apiSeenAt = 0
 
 /** 默认 3100，被占用就一路往上加。 */
 function listenFrom(startPort, attempts = 60) {
@@ -670,7 +676,9 @@ function launchBrowserDirect(url) {
   }
 }
 
-async function openBrowser(url) {
+async function openBrowser(url, opts = {}) {
+  // verify:false 用于"已经确认有实例在跑"的场景——页面不会重新加载，验证必然失败
+  const verify = opts.verify !== false
   // 顺序照抄参考项目 cuko-api-quick/bridge/open-browser.js：start → rundll32 → powershell。
   // 不能把 rundll32 放前面：它会立刻返回 0 但什么都不做，后面的 start 就永远轮不到。
   // start 的第一个空参数是窗口标题占位，省了的话 URL 会被当成标题、打不开。
@@ -698,10 +706,16 @@ async function openBrowser(url) {
       logWarn('browser', name + ' 执行失败：' + String(e?.message ?? e).split('\n')[0].slice(0, 120))
       continue
     }
+    if (!verify) { logInfo('browser', name + ' 已执行（免验证）'); return true }
     const deadline = Date.now() + 4000
     while (Date.now() < deadline) {
       if (pageLoadedAt > since) {
         logInfo('browser', name + ' 生效，管理页已加载')
+        return true
+      }
+      if (apiSeenAt > since) {
+        // 页面没重新加载，但浏览器里已有活着的管理页：算成功
+        logInfo('browser', name + ' 生效，浏览器里已有活着的管理页')
         return true
       }
       await new Promise((r) => setTimeout(r, 250))
@@ -788,8 +802,46 @@ function watchBrowserLogin(port) {
  * 不用顶层 await：打包成单文件 exe 时入口必须是 CommonJS，
  * 而 CJS 不支持顶层 await，所以启动逻辑收进这里统一调用。
  */
+/** 给可能挂住的网络调用套一层超时，避免启动被卡死。 */
+function withTimeout(promise, ms, label) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error(label + '超时（' + Math.round(ms / 1000) + 's）')), ms)),
+  ])
+}
+
+/** 已有实例在跑就直接返回它的端口，避免重复启动抢端口、抢设备。 */
+async function detectExistingInstance() {
+  try {
+    const res = await fetch('http://127.0.0.1:' + cfg.port + '/api/info', { signal: AbortSignal.timeout(1500) })
+    if (!res.ok) return null
+    const info = await res.json()
+    return info?.endpoint ? cfg.port : null
+  } catch { return null }
+}
+
 async function boot() {
-  await refreshIdentity(true)
+  // 一开始就出声：之前"双击后什么都没有"就是因为日志要等到 listen 之后才出现
+  console.log('[capy] 启动中…')
+  logInfo('boot', '开始启动 dir=' + DATA_DIR)
+
+  // 已经有实例在跑（比如上次双击的窗口没关），就只把管理页打开，不再起第二个
+  const existing = await detectExistingInstance()
+  if (existing !== null) {
+    const url = 'http://127.0.0.1:' + existing + '/'
+    console.log('[capy] 检测到已有实例在运行：' + url)
+    logInfo('boot', '已有实例，直接打开 ' + url)
+    if (process.env.CAPY_NO_OPEN !== '1') await openBrowser(url, { verify: false })
+    return
+  }
+
+  // 身份刷新可能因为断网一直挂着，最多等 20 秒，超时也继续起服务
+  try {
+    await withTimeout(refreshIdentity(true), 20_000, '身份刷新')
+  } catch (e) {
+    logWarn('boot', '身份刷新失败，先起服务：' + String(e?.message ?? e).slice(0, 120))
+  }
+
   const info = startDeviceTunnel()
   if (info !== null) console.log('[capy] 无头设备 ' + info.deviceId.slice(0, 18) + '… 上线中')
 
@@ -802,7 +854,16 @@ async function boot() {
   if (process.env.CAPY_NO_OPEN !== '1') setTimeout(() => { void openBrowser(pageUrl) }, 300)
 }
 
+process.on('uncaughtException', (e) => {
+  logError('boot', '未捕获异常：' + String(e?.message ?? e))
+  console.error('[capy] 未捕获异常：' + String(e?.message ?? e))
+})
+process.on('unhandledRejection', (e) => {
+  logError('boot', '未处理 Promise 拒绝：' + String(e?.message ?? e))
+})
+
 boot().catch((e) => {
+  logError('boot', '启动失败：' + String(e?.message ?? e))
   console.error('[capy] 启动失败：' + String(e?.message ?? e))
   process.exit(1)
 })
