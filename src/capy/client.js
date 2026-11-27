@@ -18,6 +18,8 @@ export const API_ORIGIN = 'https://api.capy.ai'
 
 const STABLE_CLIENT_ID = 'web_' + Math.random().toString(36).slice(2, 18)
 
+
+
 export const APP_BASE = '/app'
 export const WEB_ORIGIN = 'https://capy.ai'
 
@@ -79,6 +81,7 @@ export class CapyClient {
     const res = await fetch(API_ORIGIN + APP_BASE + path, {
       method,
       headers: buildHeaders(token, this.clientOptions),
+      signal: AbortSignal.timeout(30_000),
       signal: AbortSignal.timeout(30_000),
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     })
@@ -186,4 +189,5 @@ export function extractReply(events = []) {
   }
   return { text, thinking, tools, errors, done }
 }
+
 
