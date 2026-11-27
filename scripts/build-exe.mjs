@@ -51,4 +51,19 @@ fs.writeFileSync(configPath, JSON.stringify(seaConfig, null, 2), 'utf8')
 
 console.log('[3/3] 生成 exe …')
 execSync('node --build-sea=' + JSON.stringify(configPath), { cwd: ROOT, stdio: 'inherit' })
+// 让双击启动时以管理员权限运行（弹 UAC）。
+// 原因：某些机器上现有 Chrome 以管理员权限运行，普通权限进程无法把 URL 交接给它，
+// 表现为"日志说打开了、其实没打开"。提权后权限对等，交接正常。
+const rcedit = path.join(ROOT, 'node_modules', 'rcedit', 'bin', 'rcedit-x64.exe')
+if (fs.existsSync(rcedit)) {
+  try {
+    execSync('"' + rcedit + '" "' + seaConfig.output + '" --set-requested-execution-level requireAdministrator', { stdio: 'inherit' })
+    console.log('已设置管理员清单（双击会弹 UAC）')
+  } catch (e) {
+    console.warn('设置清单失败（不影响功能）：' + String(e?.message ?? e).slice(0, 100))
+  }
+} else {
+  console.warn('未找到 rcedit，跳过管理员清单')
+}
+
 console.log('完成: ' + seaConfig.output + ' (' + (fs.statSync(seaConfig.output).size / 1024 / 1024).toFixed(0) + ' MB)')
