@@ -222,7 +222,9 @@ function updateNav() {
 
 function renderModels(rows) {
   $('models').innerHTML = rows.map((m) => {
-    const opts = (m.efforts.length ? m.efforts : ['default'])
+    // 当前配置值一定要出现在选项里，否则浏览器会悄悄回落到第一项
+    const list = [...new Set([...(m.efforts.length ? m.efforts : ['default']), ...(m.effort ? [m.effort] : [])])]
+    const opts = list
       .map((e) => '<option value="' + e + '"' + (e === m.effort ? ' selected' : '') + '>' + e + '</option>').join('')
     return '<div class="model">' +
       '<div style="flex:1;min-width:150px">' +

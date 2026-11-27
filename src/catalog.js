@@ -28,6 +28,21 @@ export const DEFAULT_EFFORT = Object.freeze({
 })
 
 /**
+ * 兜底档位表：目录整个拉不到时也要能给出可选档位，
+ * 否则管理页只剩一个 default，用户以为设置丢了。
+ *
+ * @param {string[]} exposedIds
+ */
+export function fallbackCaps(exposedIds) {
+  const out = {}
+  for (const id of exposedIds) {
+    const efforts = FALLBACK_EFFORTS[id] ?? ['low', 'medium', 'high']
+    out[id] = { efforts, defaultEffort: DEFAULT_EFFORT[id] ?? efforts[Math.floor(efforts.length / 2)], context: null, output: null }
+  }
+  return out
+}
+
+/**
  * 拉目录并算出每个对外模型可选的思考档位。
  *
  * @param {(path: string) => Promise<any>} request CapyClient.request

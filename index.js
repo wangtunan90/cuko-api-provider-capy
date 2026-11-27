@@ -22,7 +22,7 @@ import path from 'node:path'
 import { getSessionToken } from './src/capy/auth.js'
 import { CapyClient, buildHeaders } from './src/capy/client.js'
 import { loadConfig, saveConfig, ROOT } from './src/config.js'
-import { resolveModelCaps } from './src/catalog.js'
+import { resolveModelCaps, fallbackCaps } from './src/catalog.js'
 import { getSession, setSession, seenRequest, markRequest } from './src/store.js'
 import { runTurn } from './src/turn.js'
 import { runTurnRealtime } from './src/realtime.js'
@@ -111,8 +111,9 @@ async function refreshCatalog() {
   try {
     modelCaps = await resolveModelCaps((p) => client().request('GET', p), cfg.models.map((m) => m.id))
   } catch (e) {
-    console.warn('[capy] 拉模型目录失败：' + e.message)
-    modelCaps = {}
+    // 目录拉不到时用实测兜底档位，绝不让界面退化成只剩 default
+    modelCaps = fallbackCaps(cfg.models.map((m) => m.id))
+    console.warn('[capy] 拉模型目录失败（已用兜底档位）：' + e.message)
   }
 }
 
@@ -123,7 +124,7 @@ function modelRows() {
     name: m.name,
     enabled: m.enabled !== false,
     effort: m.effort ?? modelCaps[m.id]?.defaultEffort ?? null,
-    efforts: modelCaps[m.id]?.efforts ?? [],
+    efforts: modelCaps[m.id]?.efforts ?? fallbackCaps([m.id])[m.id].efforts,
     defaultEffort: modelCaps[m.id]?.defaultEffort ?? null,
     context: modelCaps[m.id]?.context ?? null,
     output: modelCaps[m.id]?.output ?? null,
