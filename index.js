@@ -411,11 +411,16 @@ async function handleResponses(req, res) {
     }
     if (first.emitted) { write('done', { finishReason: 'stop', usage: EMPTY_USAGE }); return }
 
-    // WS 根本没连上：说明 send 还没执行，消息肯定没发出去，退回轮询不会重复发送
-    const wsFailed = first.code === 'ws_connect_failed'
-    if (!messageSentOnCreate && !wsFailed) {
-      // 续接时消息是 send 发出去的，退回轮询会重复发送，只能报错
-      write('error', { code: 'provider_unavailable', message: first.error ?? 'realtime 通道未产出内容' })
+    // 续接时消息已经由 send 发出去，不能再用带 send 的轮询（会重复发一条）。
+    // 但可以「只读轮询」：把 send 换成空函数，只把已经提交的回复捞回来。
+    if (!messageSentOnCreate) {
+      logWarn('turn', 'WS 未出字，改用只读轮询兜底 jam=' + jamId.slice(0, 18) + ' 原因=' + JSON.stringify({ code: first.code ?? null, empty: first.empty ?? false, error: first.error ?? null }))
+      const readOnly = await consume(runTurn(client(), jamId, text, {
+        pollIntervalMs: 600, timeoutMs: 60_000, signal: abort.signal, send: async () => {}, fromScratch: true,
+      }), 0)
+      if (readOnly.ok) return
+      if (readOnly.emitted) { write('done', { finishReason: 'stop', usage: EMPTY_USAGE }); return }
+      write('error', { code: 'provider_unavailable', message: first.error ?? 'realtime 通道未产出内容（只读兜底也没捞到）' })
       return
     }
 

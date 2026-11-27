@@ -221,13 +221,18 @@ export async function* runTurnRealtime(deps, opts = {}) {
           } else if (current !== emitted && current.length > 0) {
             // 解析漂移：以完整参数为准，最后校正
           }
-        } else if (ev.type === 'tool-call' && ev.name === 'message_user' && textStreamed.length === 0) {
+        } else if (ev.type === 'tool-call') {
+          const toolName = ev.name ?? ev.toolName ?? '?'
           const final = typeof ev.input?.text === 'string' ? ev.input.text : ''
-          if (final.startsWith(emitted)) {
-            const rest = final.slice(emitted.length)
-            if (rest.length > 0) { emitted = final; yield { type: 'delta', text: rest } }
-          } else if (final !== emitted) {
-            emitted = final
+          // 字段名或结构一变，这行日志就是第一现场
+          logInfo('realtime', 'tool-call name=' + toolName + ' 正文=' + final.length + '字')
+          if (toolName === 'message_user' && textStreamed.length === 0) {
+            if (final.startsWith(emitted)) {
+              const rest = final.slice(emitted.length)
+              if (rest.length > 0) { emitted = final; yield { type: 'delta', text: rest } }
+            } else if (final !== emitted) {
+              emitted = final
+            }
           }
         } else if (ev.type === 'finish' || ev.type === 'step-finish') {
           if (ev.usage) usage = ev.usage
