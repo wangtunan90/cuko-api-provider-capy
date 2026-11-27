@@ -96,7 +96,7 @@ export function writeDevice(info) {
 export async function enrollDevice({ orgId, call }, opts = {}) {
   const persist = opts.persist === true
   const hostname = opts.hostname ?? 'cuko-capy-headless'
-  const os = opts.os ?? 'win32'
+  const os = opts.os ?? process.platform
   const arch = opts.arch ?? 'x86_64'
   const name = opts.name ?? 'cuko-provider device'
 

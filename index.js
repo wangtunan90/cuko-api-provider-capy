@@ -642,6 +642,17 @@ function openBrowser(url) {
   return new Promise((resolve) => {
     if (!url) { resolve(false); return }
     const clean = url.replace(/"/g, '')
+
+    // macOS / Linux：命令行工具直接调默认浏览器
+    if (process.platform !== 'win32') {
+      const cmd = process.platform === 'darwin' ? 'open' : 'xdg-open'
+      execFile(cmd, [clean], { windowsHide: true }, (err) => {
+        if (err) logWarn('browser', cmd + ' 失败：' + String(err.message).split('\n')[0].slice(0, 100))
+        else logInfo('browser', cmd + ' 打开命令已发出')
+        resolve(!err)
+      })
+      return
+    }
     exec('start "" "' + clean + '"', { windowsHide: true }, (err) => {
       if (!err) { logInfo('browser', 'start 打开命令已发出'); resolve(true); return }
       logWarn('browser', 'start 失败：' + String(err.message).split('\n')[0].slice(0, 100))
