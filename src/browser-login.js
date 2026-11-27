@@ -15,6 +15,7 @@
  * @module src/browser-login
  */
 import { spawn } from 'node:child_process'
+import { info as logInfo, warn as logWarn } from './log.js'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -39,7 +40,11 @@ export function findChrome() {
 /** 起一个带调试端口的 Chrome。 */
 export function launchChrome({ url = SIGN_IN_URL, port = DEBUG_PORT, profileDir = PROFILE_DIR } = {}) {
   const exe = findChrome()
-  if (exe === null) throw new Error('没有找到 chrome.exe，可用 CHROME_PATH 指定')
+  if (exe === null) {
+    logWarn('login', '没有找到 chrome.exe；试过常见安装路径与 CHROME_PATH')
+    throw new Error('没有找到 chrome.exe，可用 CHROME_PATH 指定')
+  }
+  logInfo('login', '准备启动登录浏览器 ' + exe + ' port=' + port)
   fs.mkdirSync(profileDir, { recursive: true })
   const args = [
     '--remote-debugging-port=' + port,
@@ -52,6 +57,9 @@ export function launchChrome({ url = SIGN_IN_URL, port = DEBUG_PORT, profileDir 
     url,
   ]
   const child = spawn(exe, args, { detached: true, stdio: 'ignore', windowsHide: false })
+  child.on('error', (e) => logWarn('login', '登录浏览器启动失败：' + String(e?.message ?? e)))
+  child.on('spawn', () => logInfo('login', '登录浏览器进程已创建 pid=' + child.pid))
+  child.on('exit', (code) => logInfo('login', '登录浏览器进程退出 code=' + code))
   child.unref()
   return { exe, port, profileDir }
 }
