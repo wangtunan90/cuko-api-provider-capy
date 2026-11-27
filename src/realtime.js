@@ -77,7 +77,7 @@ export function partialJsonText(raw) {
  */
 export async function* runTurnRealtime(deps, opts = {}) {
   const { token, orgId, jamId, send, text } = deps
-  const { timeoutMs = 600_000, signal } = opts
+  const { timeoutMs = 600_000, signal, stallMs } = opts
 
   const queue = []
   let notify = null
@@ -174,7 +174,8 @@ export async function* runTurnRealtime(deps, opts = {}) {
   let usage = null
   /** 最近一次收到任何事件的时间，以及多久没事件算卡死。 */
   let lastActivityAt = Date.now()
-  const STALL_MS = Number(process.env.CAPY_STALL_MS ?? 45_000)
+  // 首轮可以传更小的阈值，让「一个字都没来」的情况尽快退回轮询
+  const STALL_MS = Number(stallMs ?? process.env.CAPY_STALL_MS ?? 45_000)
   let finished = false
 
   try {

@@ -179,6 +179,7 @@
     <div class="row" style="justify-content:center;margin-top:16px">
       <button class="ghost" id="ovRetry">立即检查</button>
       <button class="ghost" id="ovBack">返回引导</button>
+      <button class="ghost" id="ovClose" title="关闭提示（设备恢复在线后会重新提示）">关闭</button>
     </div>
   </div>
 </div>
@@ -390,6 +391,9 @@ function exitConsole() {
 }
 $('btnConsole').onclick = () => { localStorage.setItem(ONBOARDED_KEY, '1'); enterConsole() }
 $('btnMode').onclick = exitConsole
+/** 用户手动关掉遮罩后不再自动弹，直到设备恢复过一次在线。 */
+let overlayDismissed = false
+
 /** 引导走完后，设备不就绪就把整页盖住，避免用户白试。 */
 function updateDeviceOverlay() {
   const ov = $('deviceOverlay')
@@ -397,7 +401,8 @@ function updateDeviceOverlay() {
   const onboardingDone = document.body.classList.contains('console')
   const st = state.device?.status ?? '未注册'
   const ok = st === 'ready'
-  if (onboardingDone && !ok) {
+  if (ok) overlayDismissed = false // 恢复在线后重置，下次掉线会重新提示
+  if (onboardingDone && !ok && !overlayDismissed) {
     $('ovStatus').textContent = st === '未注册' ? '未注册' : st
     ov.style.display = 'flex'
   } else {
@@ -407,6 +412,7 @@ function updateDeviceOverlay() {
 
 $('ovRetry').onclick = async () => { await load(); toast('已重新检查') }
 $('ovBack').onclick = () => { exitConsole() }
+$('ovClose').onclick = () => { overlayDismissed = true; updateDeviceOverlay(); toast('已关闭提示，设备恢复在线后不会再弹') }
 $('btnPrev').onclick = () => { if (current > 1) showStep(current - 1) }
 $('btnNext').onclick = () => { if (blockedReason() === '' && current < 5) showStep(current + 1) }
 

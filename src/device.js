@@ -168,6 +168,38 @@ export function startTunnel(info, hooks = {}) {
     ws.binaryType = 'arraybuffer'
 
     /**
+     * 发 hello。
+     *
+     * **必须在 open 事件里发，不能等收到第一帧再发**：服务端要等 hello 才回
+     * session-config，而它不一定先 ping 我们。之前只在收到 ping 时才发 hello，
+     * 服务端不 ping 就成了双等死锁——连不上、也看不到任何帧。
+     */
+    const sendHello = () => {
+      if (helloSent) return
+      helloSent = true
+      clearTimeout(failTimer)
+      try {
+        ws.send(JSON.stringify({
+          type: 'hello',
+          contractVersion: 2,
+          deviceId: info.deviceId,
+          hostname: info.hostname,
+          os: info.os,
+          workspaces: [],
+          // 少了这个字段会被判定为「不支持 worktree 的老设备」
+          worktreeBase: info.worktreeBase ?? path.join(DATA_DIR, 'worktrees'),
+          clientVersion: '0.10.0',
+          drive: false,
+        }))
+        logInfo('device', '已发送 hello deviceId=' + String(info.deviceId).slice(0, 24))
+      } catch (e) {
+        logWarn('device', '发送 hello 失败：' + e.message)
+      }
+    }
+
+    ws.addEventListener('open', () => { sendHello() })
+
+    /**
      * 回一个请求的应答：先 response 帧，再二进制 body，最后 close 帧。
      * 不这么做的话 Capy 会一直等到 wait 超时（实测 25 秒）。
      */
@@ -230,22 +262,7 @@ export function startTunnel(info, hooks = {}) {
       logInfo('device', '收到帧 type=' + (frame.type ?? '?') + (frame.type === 'ping' ? '' : ' ' + JSON.stringify(frame).slice(0, 160)))
 
       if (frame.type === 'ping') {
-        if (!helloSent) {
-          helloSent = true
-          clearTimeout(failTimer)
-          ws.send(JSON.stringify({
-            type: 'hello',
-            contractVersion: 2,
-            deviceId: info.deviceId,
-            hostname: info.hostname,
-            os: info.os,
-            workspaces: [],
-            // 少了这个字段会被判定为「不支持 worktree 的老设备」
-            worktreeBase: info.worktreeBase ?? path.join(DATA_DIR, 'worktrees'),
-            clientVersion: '0.10.0',
-            drive: false,
-          }))
-        }
+        sendHello() // 兜底：万一 open 事件没派发成功
         return
       }
       if (frame.type === 'session-config') {

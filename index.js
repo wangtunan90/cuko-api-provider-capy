@@ -367,9 +367,9 @@ async function handleResponses(req, res) {
 
   try {
     setSession(cuckSessionId, { providerSessionId, model })
-    const startRealtime = async () => runTurnRealtime(
+    const startRealtime = async (stallMs) => runTurnRealtime(
       { token: await currentToken(), orgId: runtime.orgId, jamId, send, text },
-      { timeoutMs: cfg.turnTimeoutMs, signal: abort.signal },
+      { timeoutMs: cfg.turnTimeoutMs, signal: abort.signal, stallMs },
     )
     const startPolling = () => runTurn(client(), jamId, text, {
       pollIntervalMs: cfg.pollIntervalMs, timeoutMs: cfg.turnTimeoutMs, signal: abort.signal, send, fromScratch: true,
@@ -401,9 +401,10 @@ async function handleResponses(req, res) {
 
     // 新会话的消息在建会话时就发出去了，这里先抢 WS 拿增量；拿不到再退回轮询。
     let emittedChars = 0
-    const first = await consume(await startRealtime(), messageSentOnCreate ? 8000 : 0)
+    // 首轮：8 秒内一个字都没有就回退轮询；续接给足 45 秒（模型可能思考久）
+    const first = await consume(await startRealtime(messageSentOnCreate ? 8000 : 45_000), 0)
     if (first.ok) return
-    if (first.code === 'stalled') {
+    if (first.code === 'stalled' && !messageSentOnCreate) {
       logError('turn', '判定卡死 jam=' + jamId.slice(0, 18) + ' ' + first.error)
       write('error', { code: 'request_timeout', message: first.error })
       return
