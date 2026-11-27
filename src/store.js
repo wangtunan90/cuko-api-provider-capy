@@ -23,7 +23,11 @@ function read() {
 }
 
 function flush() {
-  fs.writeFileSync(SESSIONS_FILE, JSON.stringify(cache, null, 2), 'utf8')
+  try {
+    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(cache, null, 2), 'utf8')
+  } catch (e) {
+    console.warn('[capy] 会话映射写入失败：' + String(e?.message ?? e))
+  }
 }
 
 export function getSession(cuckSessionId) {
@@ -34,6 +38,8 @@ export function setSession(cuckSessionId, value) {
   read().sessions[cuckSessionId] = { ...value, updatedAt: new Date().toISOString() }
   flush()
 }
+
+export function forgetRequest(requestId) { const c = read(); if (!Object.hasOwn(c.requests, requestId)) { return }; delete c.requests[requestId]; flush() }
 
 export function seenRequest(requestId) {
   return Object.hasOwn(read().requests, requestId)

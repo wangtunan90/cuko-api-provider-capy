@@ -17,6 +17,7 @@
  */
 
 import { info as logInfo } from './log.js'
+import { setTimeout as delay } from 'node:timers/promises'
 
 const DELIVERED = 'Message delivered.'
 
@@ -82,7 +83,7 @@ export async function* runTurn(client, jamId, text, opts = {}) {
           if (block.text) yield { type: 'think', text: block.text }
           continue
         }
-        if (block.type === 'text' && block.text) {
+        if (block.type === 'text' && block.text && !ev.payload?.blocks?.some((x) => x.type === 'tool_use')) {
           emitted += block.text
           yield { type: 'delta', text: block.text }
           continue
@@ -118,13 +119,7 @@ export async function* runTurn(client, jamId, text, opts = {}) {
 }
 
 function sleep(ms, signal) {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(resolve, ms)
-    signal?.addEventListener?.('abort', () => {
-      clearTimeout(timer)
-      reject(new Error('aborted'))
-    }, { once: true })
-  })
+  return signal ? delay(ms, undefined, { signal }) : delay(ms)
 }
 
 /**
@@ -145,3 +140,4 @@ export function estimateUsage(input, output) {
     total_tokens: inputTokens + outputTokens,
   }
 }
+

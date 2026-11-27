@@ -206,7 +206,8 @@ export async function* runTurnRealtime(deps, opts = {}) {
         if (ev.type === 'reasoning-delta' && typeof ev.text === 'string' && ev.text.length > 0) {
           // 思考内容单独走 think 通道，和正文互不干扰
           yield { type: 'think', text: ev.text }
-        } else if (ev.type === 'text-delta' && ev.text) {
+        } else if (ev.type === 'text-delta' && ev.text && !(emitted.length > 0 && textStreamed.length === 0)) {
+          if (firstDeltaAt === 0) firstDeltaAt = Date.now()
           textStreamed += ev.text
           emitted += ev.text
           yield { type: 'delta', text: ev.text }
@@ -219,6 +220,7 @@ export async function* runTurnRealtime(deps, opts = {}) {
           argsRaw.set(ev.id, raw)
           const current = partialJsonText(raw)
           if (current.length > emitted.length && current.startsWith(emitted)) {
+            if (firstDeltaAt === 0) firstDeltaAt = Date.now()
             const chunk = current.slice(emitted.length)
             emitted = current
             yield { type: 'delta', text: chunk }

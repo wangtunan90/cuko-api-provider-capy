@@ -18,13 +18,14 @@
 import http from 'node:http'
 import { execFileSync, exec, spawn } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { getSessionToken } from './src/capy/auth.js'
 import { CapyClient, buildHeaders } from './src/capy/client.js'
 import sea from 'node:sea'
 import { loadConfig, saveConfig, ROOT, DATA_DIR } from './src/config.js'
 import { resolveModelCaps, fallbackCaps } from './src/catalog.js'
-import { getSession, setSession, seenRequest, markRequest } from './src/store.js'
+import { getSession, setSession, seenRequest, markRequest, forgetRequest } from './src/store.js'
 import { runTurn } from './src/turn.js'
 import { runTurnRealtime } from './src/realtime.js'
 import { capyExePath, isCapyInstalled, launchCapy, localCredentialInfo } from './src/account.js'
@@ -92,7 +93,7 @@ function startDeviceTunnel() {
           try {
             await enrollDevice(
               { orgId: runtime.orgId, call: (m, p2, b) => callApp(m, p2, b) },
-              { hostname: 'cuko-capy-headless', name: 'cuko-headless', persist: true },
+              { hostname: os.hostname(), name: os.hostname(), persist: true },
             )
             tunnel?.stop()
             startDeviceTunnel()
@@ -134,10 +135,19 @@ function sendJson(res, status, body) {
   res.end(payload)
 }
 
+const MAX_BODY = 2 * 1024 * 1024
+
 function readBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = []
-    req.on('data', (c) => chunks.push(c))
+    let size = 0
+    let tooLarge = false
+    req.on('data', (c) => {
+      if (tooLarge) return
+      size += c.length
+      if (size > MAX_BODY) { tooLarge = true; const err = new Error('请求体过大'); err.code = 'body_too_large'; reject(err); return }
+      chunks.push(c)
+    })
     req.on('end', () => {
       try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')) } catch (e) { reject(e) }
     })
@@ -295,7 +305,8 @@ async function newJam(modelId, firstMessage) {
 }
 
 async function handleResponses(req, res) {
-  const payload = await readBody(req)
+  let payload
+  try { payload = await readBody(req) } catch (e) { return sendJson(res, e.code === 'body_too_large' ? 413 : 400, { code: e.code ?? 'invalid_request', message: String(e?.message ?? e) }) }
   const { cuckSessionId, requestId, model } = payload
   if (!cuckSessionId || !requestId || !model) {
     return sendJson(res, 400, { code: 'invalid_request', message: '缺少 cuckSessionId / requestId / model' })
@@ -339,10 +350,12 @@ async function handleResponses(req, res) {
     }
     providerSessionId = jamId
   } catch (e) {
+    forgetRequest(requestId)
     return sendJson(res, 502, { code: 'provider_unavailable', message: String(e?.message ?? e) })
   }
 
   if (locks.has(jamId)) {
+    forgetRequest(requestId)
     return sendJson(res, 429, { code: 'rate_limit_exceeded', message: '这个会话还在处理上一条消息' })
   }
   locks.add(jamId)
@@ -449,7 +462,7 @@ async function handleResponses(req, res) {
       write('error', { code: 'request_timeout', message: first.error })
       return
     }
-    if (first.emitted) { write('done', { finishReason: 'stop', usage: EMPTY_USAGE }); return }
+    if (first.emitted) { logWarn('turn', '已吐字但流异常结束 jam=' + jamId.slice(0, 18) + ' 原因=' + JSON.stringify({ code: first.code ?? null, error: first.error ?? null })); write('done', { finishReason: 'stop', truncated: true, usage: EMPTY_USAGE }); return }
 
     // 续接时消息已经由 send 发出去，不能再用带 send 的轮询（会重复发一条）。
     // 但可以「只读轮询」：把 send 换成空函数，只把已经提交的回复捞回来。
@@ -459,7 +472,7 @@ async function handleResponses(req, res) {
         pollIntervalMs: 600, timeoutMs: 60_000, signal: abort.signal, send: async () => {}, fromScratch: true,
       }), 0)
       if (readOnly.ok) return
-      if (readOnly.emitted) { write('done', { finishReason: 'stop', usage: EMPTY_USAGE }); return }
+      if (readOnly.emitted) { logWarn('turn', '只读兜底吐字不完整 jam=' + jamId.slice(0, 18)); write('done', { finishReason: 'stop', truncated: true, usage: EMPTY_USAGE }); return }
       write('error', { code: 'provider_unavailable', message: first.error ?? 'realtime 通道未产出内容（只读兜底也没捞到）' })
       return
     }
@@ -473,12 +486,13 @@ async function handleResponses(req, res) {
       return
     }
     if (polled.error) { write('error', { code: 'provider_unavailable', message: polled.error }); return }
-    write('done', { finishReason: 'stop', usage: EMPTY_USAGE })
+    logWarn('turn', '轮询兜底已吐字但未正常收尾 jam=' + jamId.slice(0, 18)); write('done', { finishReason: 'stop', truncated: true, usage: EMPTY_USAGE })
   } catch (e) {
     if (!abort.signal.aborted && !res.writableEnded) write('error', { code: 'internal_error', message: String(e?.message ?? e) })
   } finally {
     logInfo('turn', '结束 jam=' + jamId.slice(0, 18) + ' 耗时=' + (Date.now() - startedAt) + 'ms 首帧=' + (firstFrame ? '否' : '是'))
     clearInterval(keepAlive)
+    if (firstFrame) forgetRequest(requestId)
     locks.delete(jamId)
     if (!res.writableEnded) res.end()
   }
@@ -563,7 +577,7 @@ const server = http.createServer(async (req, res) => {
       try {
         const info = await enrollDevice(
           { orgId: runtime.orgId, call: (m, p, b) => callApp(m, p, b) },
-          { hostname: 'cuko-capy-headless', name: 'cuko-headless', persist: true },
+          { hostname: os.hostname(), name: os.hostname(), persist: true },
         )
         tunnel?.stop()
         startDeviceTunnel()
@@ -716,15 +730,16 @@ async function refreshIdentity(first = false) {
   try {
     await currentToken(true)
     const orgs = await client().listOrganizations()
-    runtime.orgId = orgs?.[0]?.id ?? runtime.orgId
+    runtime.orgId = orgs?.some((o) => o.id === cfg.orgId) ? cfg.orgId : (orgs?.[0]?.id ?? runtime.orgId)
     const devices = await client().listDevices()
     const local = readDevice()
     if (local !== null && !devices.some((d) => d.id === local.deviceId)) {
       // 设备在账号里已被删除（或换了账号），本地凭据作废，否则会一直拿它重连
-      warnLog('device', '本地设备 ' + local.deviceId.slice(0, 20) + ' 已不在账号中，清除本地凭据')
+      logWarn('device', '本地设备 ' + local.deviceId.slice(0, 20) + ' 已不在账号中，清除本地凭据')
       try { fs.unlinkSync(path.join(DATA_DIR, 'device.json')) } catch {}
     }
-    runtime.deviceId = devices?.find((d) => d.id === readDevice()?.deviceId)?.id ?? devices?.[0]?.id ?? runtime.deviceId
+    const localDeviceId = readDevice()?.deviceId
+    runtime.deviceId = devices?.find((d) => d.id === cfg.deviceId)?.id ?? devices?.find((d) => d.id === localDeviceId)?.id ?? runtime.deviceId
     await refreshCatalog()
     if (!first) console.log('[capy] 身份已刷新 org=' + runtime.orgId)
     return true
@@ -870,3 +885,4 @@ boot().catch((e) => {
   console.error('[capy] 启动失败：' + String(e?.message ?? e))
   process.exit(1)
 })
+
