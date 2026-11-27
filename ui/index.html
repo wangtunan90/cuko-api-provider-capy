@@ -324,9 +324,6 @@ async function load() {
   } catch (e) { toast('加载失败：' + e.message) }
 }
 
-/** 引导完成标记；仅供参考，最终还是以后端状态为准。 */
-const ONBOARDED_KEY = 'cuko-capy-onboarded'
-
 const DEFAULT_NOTICE = '请使用 cuckoo 提供的工具，并通过 cuckoo 代码块发起调用；不要在本机执行命令或读写文件。'
 
 async function saveNotice() {
@@ -387,13 +384,18 @@ function enterConsole() {
   const steps = $('steps'); if (steps) steps.style.display = 'none'
   window.scrollTo(0, 0)
 }
-function exitConsole() {
+async function exitConsole(remember = true) {
+  if (remember) { try { await api('PUT', '/api/config', { onboarded: false }) } catch {} }
   document.body.classList.remove('console')
   $('btnMode').style.display = 'none'
   const steps = $('steps'); if (steps) steps.style.display = ''
   showStep(1)
 }
-$('btnConsole').onclick = () => { localStorage.setItem(ONBOARDED_KEY, '1'); enterConsole() }
+$('btnConsole').onclick = async () => {
+  try { await api('PUT', '/api/config', { onboarded: true }) } catch (e) { toast('保存失败：' + e.message) }
+  await load()
+  enterConsole()
+}
 $('btnMode').onclick = exitConsole
 /** 用户手动关掉遮罩后不再自动弹，直到设备恢复过一次在线。 */
 let overlayDismissed = false
@@ -401,9 +403,8 @@ let overlayDismissed = false
 /**
  * 决定「引导」还是「管理台」。
  *
- * 不能只看 localStorage：那个标记按 origin 存在，同一台机器上换了数据目录
- * （比如重新下了一个 exe）时它还在，页面会直接跳进管理台，然后因为没登录、
- * 没设备被遮罩挡住。所以**后端状态优先**：没登录一律回引导。
+ * 标记存在服务端 config.json 里，换浏览器/换端口都不会丢；
+ * 但仍然**后端状态优先**：没登录、没设备时一律回引导，避免直接撞上遮罩。
  */
 function syncMode() {
   const signedIn = Boolean(state.account?.signedIn)
@@ -412,8 +413,6 @@ function syncMode() {
   const inConsole = document.body.classList.contains('console')
 
   if (!signedIn) {
-    // 全新的后端：本地标记作废，老老实实从第 1 步开始
-    localStorage.removeItem(ONBOARDED_KEY)
     if (inConsole) exitConsole()
     return
   }
@@ -421,7 +420,8 @@ function syncMode() {
     if (inConsole) exitConsole()
     return
   }
-  const wantConsole = location.hash === '#console' || localStorage.getItem(ONBOARDED_KEY) === '1'
+  // 标记存在服务端配置里：换浏览器、换端口都不会丢，也不会串到别的实例
+  const wantConsole = location.hash === '#console' || state.info?.onboarded === true
   if (wantConsole && !inConsole) enterConsole()
 }
 
@@ -453,7 +453,7 @@ loadNotice()
 setInterval(() => { if (current <= 2 || document.body.classList.contains('console')) load() }, 5000)
 // 首次渲染后由 syncMode 决定进引导还是管理台（依赖后端状态，不单靠本地标记）
 setTimeout(syncMode, 1500)
-$('btnMode').addEventListener('click', () => { localStorage.removeItem(ONBOARDED_KEY) })
+
 </script>
 </body>
 </html>

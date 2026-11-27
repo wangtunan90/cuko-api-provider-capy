@@ -495,6 +495,7 @@ const server = http.createServer(async (req, res) => {
         templateJamId: runtime.templateJamId,
         models: modelRows(),
         invokeNotice: cfg.invokeNotice,
+        onboarded: cfg.onboarded === true,
       })
     }
     if (req.method === 'GET' && url.pathname === '/api/account') {
@@ -555,6 +556,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req)
       const patch = {}
       if (typeof body.invokeNotice === 'string' && body.invokeNotice.trim().length > 0) patch.invokeNotice = body.invokeNotice.trim()
+      if (typeof body.onboarded === 'boolean') patch.onboarded = body.onboarded
       if (Object.keys(patch).length === 0) return sendJson(res, 400, { code: 'invalid_request', message: '没有可更新的字段' })
       cfg = saveConfig(patch)
       logInfo('admin', '更新配置 ' + JSON.stringify(patch).slice(0, 200))

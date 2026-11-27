@@ -81,6 +81,8 @@ export const DEFAULT_CONFIG = Object.freeze({
     { id: 'zai/glm-5.3-flash-ads', name: 'GLM-5.3-Flash', enabled: true, effort: 'high' },
     { id: 'particle/particle-1', name: 'Particle-1', enabled: true, effort: 'medium' },
   ],
+  /** 引导是否已完成。存服务端，换浏览器/换端口都不会丢。 */
+  onboarded: false,
   /**
    * 拦截到 Capy 的工具调用时，回给模型的那句话。
    * 模型会原样复述它，所以措辞直接决定它接下来怎么干活。
