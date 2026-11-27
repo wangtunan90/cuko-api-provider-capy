@@ -24,7 +24,8 @@ import path from 'node:path'
 import { decryptAesKey, decryptV10, capyUserDataDir } from './dpapi.js'
 
 export const CLERK_FAPI = 'https://clerk.capy.ai'
-export const CREDENTIAL_FILE = path.join(path.resolve(import.meta.dirname, '..', '..'), 'data', 'credential.json')
+import { DATA_DIR } from '../config.js'
+export const CREDENTIAL_FILE = path.join(DATA_DIR, 'credential.json')
 
 /** 浏览器登录保存的凭据（见 src/browser-login.js）。 */
 export function readBrowserCredential() {

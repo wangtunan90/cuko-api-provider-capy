@@ -21,7 +21,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { getSessionToken } from './src/capy/auth.js'
 import { CapyClient, buildHeaders } from './src/capy/client.js'
-import { loadConfig, saveConfig, ROOT } from './src/config.js'
+import { loadConfig, saveConfig, ROOT, DATA_DIR } from './src/config.js'
 import { resolveModelCaps, fallbackCaps } from './src/catalog.js'
 import { getSession, setSession, seenRequest, markRequest } from './src/store.js'
 import { runTurn } from './src/turn.js'
@@ -173,7 +173,7 @@ async function accountState() {
   // 只认我们自己的凭据文件；本机 Capy 桌面端的登录态仅作为可选快捷方式
   let ownCredential = false
   try {
-    const saved = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'credential.json'), 'utf8'))
+    const saved = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'credential.json'), 'utf8'))
     ownCredential = typeof saved?.clientToken === 'string'
   } catch {}
   let orgName = null, ownerName = null, device = null, error = null
@@ -507,8 +507,8 @@ const server = http.createServer(async (req, res) => {
       try {
         const { readStoredCredential } = await import('./src/capy/auth.js')
         const cred = readStoredCredential()
-        fs.mkdirSync(path.join(ROOT, 'data'), { recursive: true })
-        fs.writeFileSync(path.join(ROOT, 'data', 'credential.json'), JSON.stringify({
+        fs.mkdirSync(DATA_DIR, { recursive: true })
+        fs.writeFileSync(path.join(DATA_DIR, 'credential.json'), JSON.stringify({
           userId: cred.userId, sessionId: cred.sessionId, clientToken: cred.clientToken,
           source: 'desktop', savedAt: new Date().toISOString(),
         }, null, 2), 'utf8')
@@ -607,7 +607,7 @@ async function refreshIdentity(first = false) {
     if (local !== null && !devices.some((d) => d.id === local.deviceId)) {
       // 设备在账号里已被删除（或换了账号），本地凭据作废，否则会一直拿它重连
       warnLog('device', '本地设备 ' + local.deviceId.slice(0, 20) + ' 已不在账号中，清除本地凭据')
-      try { fs.unlinkSync(path.join(ROOT, 'data', 'device.json')) } catch {}
+      try { fs.unlinkSync(path.join(DATA_DIR, 'device.json')) } catch {}
     }
     runtime.deviceId = devices?.find((d) => d.id === readDevice()?.deviceId)?.id ?? devices?.[0]?.id ?? runtime.deviceId
     await refreshCatalog()

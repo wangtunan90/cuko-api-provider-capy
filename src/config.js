@@ -10,8 +10,53 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-export const ROOT = path.resolve(import.meta.dirname, '..')
-export const DATA_DIR = path.join(ROOT, 'data')
+/**
+ * 应用根目录。
+ *
+ * 打包成 exe 后 `process.execPath` 就是 exe 本身，数据跟着 exe 走；
+ * 用 node 直接跑时则是项目根目录。可用 CUKO_ROOT 覆盖。
+ */
+export const ROOT = (() => {
+  if (process.env.CUKO_ROOT) return path.resolve(process.env.CUKO_ROOT)
+  const exeDir = path.dirname(process.execPath)
+  const bundled = !/^node(\.exe)?$/i.test(path.basename(process.execPath))
+  return bundled ? exeDir : path.resolve(import.meta.dirname, '..')
+})()
+
+/**
+ * 数据目录。
+ *
+ * 名字带上前缀，避免和用户电脑上其它程序的 `data` 目录撞车；
+ * 打包后它就在 exe 旁边，整体可拷贝、可搬移。可用 CUKO_DATA_DIR 覆盖。
+ */
+export const DATA_DIR = process.env.CUKO_DATA_DIR
+  ? path.resolve(process.env.CUKO_DATA_DIR)
+  : path.join(ROOT, 'cuko-api-provider-capy-data')
+
+/**
+ * 老版本的目录叫 data/，首次运行新版本时把里面的东西搬过来，
+ * 免得用户升级后"登录态没了"。
+ */
+function migrateLegacyData() {
+  const legacy = path.join(ROOT, 'data')
+  try {
+    if (fs.existsSync(DATA_DIR) || !fs.existsSync(legacy)) return
+    fs.mkdirSync(DATA_DIR, { recursive: true })
+    for (const name of fs.readdirSync(legacy)) {
+      const from = path.join(legacy, name)
+      const to = path.join(DATA_DIR, name)
+      const st = fs.statSync(from)
+      if (st.isFile()) fs.copyFileSync(from, to)
+      else if (name === 'logs') fs.cpSync(from, to, { recursive: true })
+      // chrome-profile 体积大且可重建，不搬；用户重新登录一次即可
+    }
+    console.log('[capy] 已把旧的 data/ 迁移到 ' + path.basename(DATA_DIR))
+  } catch (e) {
+    console.warn('[capy] 迁移旧数据目录失败：' + String(e?.message ?? e))
+  }
+}
+
+migrateLegacyData()
 export const CONFIG_FILE = path.join(DATA_DIR, 'config.json')
 export const SESSIONS_FILE = path.join(DATA_DIR, 'sessions.json')
 

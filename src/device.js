@@ -256,9 +256,6 @@ export function startTunnel(info, hooks = {}) {
       } else if (frame.type === 'reset') {
         streams.delete(frame.streamId)
       }
-      try {
-        fs.appendFileSync(path.join(DATA_DIR, 'frames-debug.log'), new Date().toISOString() + ' <- ' + JSON.stringify(frame).slice(0, 4000) + '\n')
-      } catch {}
       logInfo('device', '收到帧 type=' + (frame.type ?? '?') + (frame.type === 'ping' ? '' : ' ' + JSON.stringify(frame).slice(0, 160)))
 
       if (frame.type === 'ping') {
