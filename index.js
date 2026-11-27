@@ -333,11 +333,13 @@ async function handleResponses(req, res) {
     const consume = async (gen, idleGiveUpMs = 0) => {
       let emitted = false
       let sawAny = false
+      let chars = 0
       const t0 = Date.now()
       for await (const chunk of gen) {
-        if (chunk.type === 'delta') { emitted = true; sawAny = true; emit({ output: [chunk.text] }) }
+        if (chunk.type === 'delta') { emitted = true; sawAny = true; chars += chunk.text.length; emit({ output: [chunk.text] }) }
         else if (chunk.type === 'think') { sawAny = true; emit({ think: chunk.text }) }
         else if (chunk.type === 'done') {
+          logInfo('turn', '完成 jam=' + jamId.slice(0, 18) + ' 正文=' + chars + '字 耗时=' + (Date.now() - t0) + 'ms')
           // output_tokens=0 且一个字都没吐，说明这轮实际上没产出，不能当成功收尾
           if (!emitted) return { ok: false, emitted: false, empty: true, usage: chunk.usage }
           write('done', { finishReason: 'stop', usage: chunk.usage })
@@ -362,13 +364,15 @@ async function handleResponses(req, res) {
     }
     if (first.emitted) { write('done', { finishReason: 'stop', usage: EMPTY_USAGE }); return }
 
-    if (!messageSentOnCreate) {
+    // WS 根本没连上：说明 send 还没执行，消息肯定没发出去，退回轮询不会重复发送
+    const wsFailed = first.code === 'ws_connect_failed'
+    if (!messageSentOnCreate && !wsFailed) {
       // 续接时消息是 send 发出去的，退回轮询会重复发送，只能报错
       write('error', { code: 'provider_unavailable', message: first.error ?? 'realtime 通道未产出内容' })
       return
     }
 
-    logWarn('turn', 'realtime 未产出内容，回退轮询 first=' + JSON.stringify({ error: first.error ?? null, idle: first.idle ?? false, empty: first.empty ?? false }))
+    logWarn('turn', '回退轮询 jam=' + jamId.slice(0, 18) + ' 原因=' + JSON.stringify({ code: first.code ?? null, error: first.error ?? null, idle: first.idle ?? false, empty: first.empty ?? false }))
     const polled = await consume(startPolling(), 0)
     if (polled.ok) return
     if (polled.empty) {

@@ -87,17 +87,56 @@ export async function* runTurnRealtime(deps, opts = {}) {
     notify?.()
   }
 
-  const ws = new WebSocket(WS_URL)
-  const opened = new Promise((resolve, reject) => {
-    ws.addEventListener('open', () => resolve())
-    ws.addEventListener('error', (e) => reject(new Error('WS 连接失败: ' + (e.message ?? e.type))))
-    setTimeout(() => reject(new Error('WS 连接超时')), 15_000)
+  /**
+   * 单次连接。失败原因要尽量取全：
+   * undici 的 error 事件只有 type，真正的异常挂在 e.error 上，
+   * 之前只读 e.message 就得到一句空的「WS 连接失败: 」。
+   */
+  const connectOnce = () => new Promise((resolve, reject) => {
+    const sock = new WebSocket(WS_URL)
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      try { sock.close() } catch {}
+      reject(new Error('WS 连接超时 15s'))
+    }, 15_000)
+    sock.addEventListener('open', () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(sock)
+    })
+    sock.addEventListener('error', (e) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      const detail = e?.error?.message ?? e?.message ?? (e?.error && String(e.error)) ?? (e?.type === 'error' ? '网络层直接断开' : e?.type) ?? '未知原因'
+      reject(new Error('WS 连接失败: ' + detail))
+    })
+    sock.addEventListener('close', (ev) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      reject(new Error('WS 握手被关闭 code=' + ev.code + ' reason=' + (ev.reason || '无')))
+    })
   })
 
-  try {
-    await opened
-  } catch (e) {
-    yield { type: 'error', message: String(e.message ?? e) }
+  let ws = null
+  let lastErr = null
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      ws = await connectOnce()
+      logInfo('realtime', 'WS 连接成功（第 ' + attempt + ' 次）jam=' + jamId.slice(0, 18))
+      break
+    } catch (e) {
+      lastErr = e
+      logWarn('realtime', '第 ' + attempt + '/3 次连接失败：' + e.message)
+      if (attempt < 3) await sleep(600 * attempt)
+    }
+  }
+  if (ws === null) {
+    yield { type: 'error', code: 'ws_connect_failed', message: lastErr?.message ?? 'WS 连接失败' }
     return
   }
 

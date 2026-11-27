@@ -138,6 +138,8 @@ export function startTunnel(info, hooks = {}) {
   let readyTimer = null
   /** 正在处理中的请求流：streamId -> { kind, path, chunks: Buffer[] } */
   const streams = new Map()
+  /** 各类帧计数，出问题时一眼看出是没 pong、没 open 还是别的。 */
+  const frameCounts = new Map()
 
   let resolveClosed
   const closed = new Promise((r) => { resolveClosed = r })
@@ -192,6 +194,12 @@ export function startTunnel(info, hooks = {}) {
       let frame
       try { frame = JSON.parse(raw) } catch { return }
       onFrame?.(frame)
+      frameCounts.set(frame.type, (frameCounts.get(frame.type) ?? 0) + 1)
+      if (frame.type === 'ping') {
+        // 不回应的话服务端判定失联，会以 1006 断开（实测每 45 秒掉一次）
+        try { ws.send(JSON.stringify({ type: 'pong' })) } catch {}
+        return
+      }
       if (frame.type === 'open') {
         streams.set(frame.streamId, { kind: frame.kind, path: frame.path, method: frame.method, chunks: [] })
       } else if (frame.type === 'close' && streams.has(frame.streamId)) {
@@ -243,6 +251,7 @@ export function startTunnel(info, hooks = {}) {
     ws.addEventListener('close', (event) => {
       clearTimeout(failTimer)
       clearTimeout(readyTimer)
+      logInfo('device', '帧统计 ' + JSON.stringify(Object.fromEntries(frameCounts)))
       logInfo('device', '隧道关闭 code=' + event.code + ' reason=' + JSON.stringify(String(event.reason ?? '')))
       if (stopped) { resolveClosed('stopped'); return }
       const reason = CLOSE_REASON[event.code] ?? ('code:' + event.code)
