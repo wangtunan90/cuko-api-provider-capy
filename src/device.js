@@ -87,7 +87,14 @@ export function writeDevice(info) {
  * @param {(method: string, path: string, body?: any) => Promise<{status:number, body:any}>} deps.call
  * @param {{ hostname?: string, os?: string, arch?: string, name?: string }} [opts]
  */
+/**
+ * 走设备码流程注册一台设备。
+ *
+ * `persist` 默认 **false**：只有服务端自己的注册流程才该覆盖 data/device.json。
+ * 诊断脚本如果顺手落盘，会把用户正在用的设备顶掉——这个坑踩过一次。
+ */
 export async function enrollDevice({ orgId, call }, opts = {}) {
+  const persist = opts.persist === true
   const hostname = opts.hostname ?? 'cuko-capy-headless'
   const os = opts.os ?? 'win32'
   const arch = opts.arch ?? 'x86_64'
@@ -116,7 +123,8 @@ export async function enrollDevice({ orgId, call }, opts = {}) {
         orgId: enrolled.orgId ?? orgId,
         enrolledAt: new Date().toISOString(),
       }
-      return writeDevice(info)
+      // 只有显式 persist 才落盘，避免诊断脚本顶掉用户正在用的设备
+  return persist ? writeDevice(info) : info
     }
     if (body.status === 'denied' || body.status === 'expired') throw new Error('设备注册被拒绝或过期: ' + body.status)
     await new Promise((r) => setTimeout(r, (start.body.pollIntervalSeconds ?? 5) * 1000))
@@ -267,8 +275,11 @@ export function startTunnel(info, hooks = {}) {
       // 重启后第一次连上常被服务端以 1006 踢掉——那是上一个进程的连接还没释放，
       // 退避够久才能等到它过期，因此这里用指数退避而不是死循环 2 秒重试。
       attempt += 1
-      const delay = Math.min(2000 * 2 ** Math.min(attempt - 1, 3), 15_000)
-      logWarn('device', '隧道断开 code=' + event.code + '，' + delay + 'ms 后重连（连续第 ' + attempt + ' 次）')
+      // 指数退避：2s 起步，15s 封顶；连续失败 5 次后进入长冷却。
+      // 服务端对频繁重连有明显惩罚，越撞越久连不上。
+      const base = Math.min(2000 * 2 ** Math.min(attempt - 1, 3), 15_000)
+      const delay = attempt >= 8 ? 300_000 : attempt >= 5 ? 60_000 : base
+      logWarn('device', '隧道断开 code=' + event.code + '，' + Math.round(delay / 1000) + 's 后重连（连续第 ' + attempt + ' 次）')
       // 退避期间状态就显示「重连中」，别让界面停在 closed 上误导用户
       onStatus?.('connecting', 'reconnect')
       setTimeout(connect, delay)

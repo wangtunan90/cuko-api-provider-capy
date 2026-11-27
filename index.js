@@ -49,6 +49,10 @@ let tunnel = null
 let tunnelStatus = 'idle'
 const tunnelLog = []
 
+/** 连续失败多少次后自动换设备。服务端拒绝握手时，老令牌是救不回来的。 */
+let tunnelFailStreak = 0
+let reenrolling = false
+
 function startDeviceTunnel() {
   const info = readDevice()
   if (info === null) { tunnelStatus = '未注册'; return null }
@@ -58,6 +62,32 @@ function startDeviceTunnel() {
       tunnelStatus = s + (detail ? ':' + detail : '')
       tunnelLog.push({ at: new Date().toISOString(), status: tunnelStatus })
       if (tunnelLog.length > 20) tunnelLog.shift()
+
+      if (s === 'ready') { tunnelFailStreak = 0; return }
+      if (s !== 'closed') return
+
+      tunnelFailStreak += 1
+      if (tunnelFailStreak >= 3 && !reenrolling) {
+        // 连不上三次，且从来没进过 ready：多半是设备令牌失效，换一台新的
+        reenrolling = true
+        logWarn('device', '连续 ' + tunnelFailStreak + ' 次握手失败，自动重新注册设备')
+        void (async () => {
+          try {
+            await enrollDevice(
+              { orgId: runtime.orgId, call: (m, p2, b) => callApp(m, p2, b) },
+              { hostname: 'cuko-capy-headless', name: 'cuko-headless', persist: true },
+            )
+            tunnel?.stop()
+            startDeviceTunnel()
+            logInfo('device', '已重新注册设备并重连')
+          } catch (e) {
+            logError('device', '自动重新注册失败：' + String(e.message ?? e).slice(0, 120))
+          } finally {
+            reenrolling = false
+            tunnelFailStreak = 0
+          }
+        })()
+      }
     },
   })
   return info
@@ -444,7 +474,7 @@ const server = http.createServer(async (req, res) => {
       try {
         const info = await enrollDevice(
           { orgId: runtime.orgId, call: (m, p, b) => callApp(m, p, b) },
-          { hostname: 'cuko-capy-headless', name: 'cuko-headless' },
+          { hostname: 'cuko-capy-headless', name: 'cuko-headless', persist: true },
         )
         tunnel?.stop()
         startDeviceTunnel()
