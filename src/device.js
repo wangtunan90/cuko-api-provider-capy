@@ -144,6 +144,9 @@ export function startTunnel(info, hooks = {}) {
   let resolveClosed
   const closed = new Promise((r) => { resolveClosed = r })
 
+  /** 连续重连次数：成功进 ready 后清零。 */
+  let attempt = 0
+
   const connect = () => {
     if (stopped) return
     onStatus?.('connecting')
@@ -260,12 +263,22 @@ export function startTunnel(info, hooks = {}) {
         resolveClosed(reason)
         return
       }
-      // 其它情况按抖动退避重连
-      setTimeout(connect, 2000)
+      // 其它情况按抖动退避重连。
+      // 重启后第一次连上常被服务端以 1006 踢掉——那是上一个进程的连接还没释放，
+      // 退避够久才能等到它过期，因此这里用指数退避而不是死循环 2 秒重试。
+      attempt += 1
+      const delay = Math.min(2000 * 2 ** Math.min(attempt - 1, 3), 15_000)
+      logWarn('device', '隧道断开 code=' + event.code + '，' + delay + 'ms 后重连（连续第 ' + attempt + ' 次）')
+      // 退避期间状态就显示「重连中」，别让界面停在 closed 上误导用户
+      onStatus?.('connecting', 'reconnect')
+      setTimeout(connect, delay)
     })
   }
 
-  connect()
+  // 首次连接前稍等：重启时上一个进程的连接可能还没在服务端释放，
+  // 立刻抢占同一设备会被以 1006 踢掉。
+  logInfo('device', '首次连接前稍等 1.5s，等服务端释放旧会话')
+  setTimeout(connect, 1500)
 
   return {
     stop() {

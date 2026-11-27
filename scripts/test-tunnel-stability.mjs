@@ -10,7 +10,7 @@ const call = async (m, p, b) => {
   return { status: res.status, body: await res.json().catch(() => null) }
 }
 
-const info = await enrollDevice({ orgId: org.id, call }, { name: 'cuko-stab', hostname: 'cuko-stab' })
+const info = await enrollDevice({ orgId: org.id, call }, { name: 'cuko-stab2', hostname: 'cuko-stab2' })
 console.log('设备:', info.deviceId)
 
 const events = []
@@ -20,8 +20,8 @@ const tunnel = startTunnel(info, {
 })
 
 const t0 = Date.now()
-await new Promise(r => setTimeout(r, 150000))
-console.log('\n=== 150 秒内的连接事件 ===')
+await new Promise(r => setTimeout(r, 100000))
+console.log('\n=== 100 秒内的连接事件 ===')
 for (const e of events) console.log('  +' + ((Number(e.split(' ')[0]) - t0) / 1000).toFixed(0) + 's ' + e.split(' ').slice(1).join(' '))
 const drops = events.filter(e => /closed|1006/.test(e)).length
 console.log('掉线次数:', drops)
