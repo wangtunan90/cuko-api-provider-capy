@@ -16,7 +16,7 @@
  * @module index
  */
 import http from 'node:http'
-import { execFileSync, execSync } from 'node:child_process'
+import { execFileSync, execSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { getSessionToken } from './src/capy/auth.js'
@@ -621,12 +621,62 @@ function listenFrom(startPort, attempts = 60) {
  * 打包成 exe 后就出现过「日志说已打开、其实没打开」。
  * 这里改成同步执行并逐个兜底，失败原因一定落到日志里。
  */
+/**
+ * 从注册表解析「默认浏览器」的可执行文件路径。
+ *
+ * 前面几种方式都要经过系统外壳（cmd / rundll32 / PowerShell），
+ * 某些环境下它们会返回成功却什么都不做。直接拿到 exe 再启动最可靠。
+ */
+function resolveDefaultBrowserExe() {
+  // UserChoice 下 ProgId 是**命名值**，不是默认值，所以 /ve 查不到，必须指定 /v
+  const readReg = (key, valueName) => {
+    try {
+      const args = ['query', key]
+      args.push(valueName === null ? '/ve' : '/v', ...(valueName === null ? [] : [valueName]))
+      const out = execFileSync('reg', args, { encoding: 'utf8', windowsHide: true, timeout: 5000 })
+      const m = out.match(/REG_SZ\s+(.+?)\s*$/m)
+      return m?.[1]?.trim() ?? null
+    } catch { return null }
+  }
+  try {
+    // 1) 用户在「默认应用」里选的 ProgId
+    const progId = readReg('HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\http\\UserChoice', 'ProgId')
+    if (progId !== null) {
+      const cmd = readReg('HKCR\\' + progId + '\\shell\\open\\command', null)
+      const exe = cmd?.match(/^"([^"]+)"|^([^\s]+)/)
+      const path = (exe?.[1] ?? exe?.[2] ?? '').trim()
+      if (path.length > 0 && fs.existsSync(path)) return path
+    }
+    // 2) http 协议本身的处理命令
+    const cmd = readReg('HKCR\\http\\shell\\open\\command', null)
+    const exe = cmd?.match(/^"([^"]+)"|^([^\s]+)/)
+    const path = (exe?.[1] ?? exe?.[2] ?? '').trim()
+    if (path.length > 0 && fs.existsSync(path)) return path
+  } catch {}
+  return null
+}
+
+/** 直接拉起浏览器（不经外壳），失败返回 false。 */
+function launchBrowserDirect(url) {
+  const exe = resolveDefaultBrowserExe()
+  if (exe === null) return false
+  try {
+    spawn(exe, [url], { detached: true, stdio: 'ignore', windowsHide: false }).unref()
+    logInfo('browser', '直接启动 ' + exe)
+    return true
+  } catch (e) {
+    logWarn('browser', '直接启动失败：' + String(e?.message ?? e).slice(0, 120))
+    return false
+  }
+}
+
 async function openBrowser(url) {
   // 顺序照抄参考项目 cuko-api-quick/bridge/open-browser.js：start → rundll32 → powershell。
   // 不能把 rundll32 放前面：它会立刻返回 0 但什么都不做，后面的 start 就永远轮不到。
   // start 的第一个空参数是窗口标题占位，省了的话 URL 会被当成标题、打不开。
   const clean = url.replace(/"/g, '')
   const strategies = [
+    ['direct', () => { if (!launchBrowserDirect(clean)) throw new Error('未能从注册表解析默认浏览器') }],
     ['start', () => execSync('start "" "' + clean + '"', { stdio: 'ignore', windowsHide: true, timeout: 8000 })],
     ['rundll32', () => execFileSync('rundll32.exe', ['url.dll,FileProtocolHandler', clean], { stdio: 'ignore', windowsHide: true, timeout: 8000 })],
     ['powershell', () => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', 'Start-Process "' + clean + '"'], { stdio: 'ignore', windowsHide: true, timeout: 12000 })],
