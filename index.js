@@ -16,7 +16,7 @@
  * @module index
  */
 import http from 'node:http'
-import { spawn } from 'node:child_process'
+import { execFileSync, execSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { getSessionToken } from './src/capy/auth.js'
@@ -468,6 +468,8 @@ function readUiAsset(name) {
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1')
+  // 访问日志：排查"浏览器到底有没有打开"这类问题时，它是唯一可靠证据
+  if (!url.pathname.startsWith('/ui/assets/')) logInfo('http', req.method + ' ' + url.pathname)
   try {
     if (req.method === 'GET' && url.pathname.startsWith('/ui/assets/')) {
       const assetName = path.basename(url.pathname)
@@ -475,13 +477,14 @@ const server = http.createServer(async (req, res) => {
       if (buf === null) return sendJson(res, 404, { code: 'invalid_request', message: 'not found' })
       const ext = path.extname(assetName).toLowerCase()
       const type = ext === '.png' ? 'image/png' : ext === '.jpg' ? 'image/jpeg' : ext === '.svg' ? 'image/svg+xml' : 'application/octet-stream'
-      res.writeHead(200, { 'Content-Type': type })
+      res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'public, max-age=3600' })
       return res.end(buf)
     }
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
       const html = readUi()
       if (html === null) return sendJson(res, 500, { code: 'internal_error', message: 'ui/index.html 缺失' })
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      // 管理页随时可能被改，禁止缓存，避免用户刷新后看到的还是旧界面
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store, must-revalidate' })
       return res.end(html)
     }
     if (req.method === 'GET' && url.pathname === '/api/info') {
@@ -605,12 +608,32 @@ function listenFrom(startPort, attempts = 60) {
   })
 }
 
-/** 用系统默认浏览器打开管理页；失败只记日志。 */
+/**
+ * 用系统默认浏览器打开管理页。
+ *
+ * 用 spawn + unref 时失败了也拿不到任何反馈（父进程早已退出），
+ * 打包成 exe 后就出现过「日志说已打开、其实没打开」。
+ * 这里改成同步执行并逐个兜底，失败原因一定落到日志里。
+ */
 function openBrowser(url) {
-  try {
-    spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref()
-    return true
-  } catch (e) { console.warn('[capy] 打开浏览器失败：' + e.message); return false }
+  // 顺序有讲究：rundll32 直接走 ShellExecute，不经过 cmd 解析参数，
+  // 实测在打包后的 exe 里最可靠；cmd start 有时候返回 0 却什么也没打开。
+  const strategies = [
+    ['rundll32', () => execFileSync('rundll32.exe', ['url.dll,FileProtocolHandler', url], { stdio: 'ignore', windowsHide: true, timeout: 8000 })],
+    ['start', () => execSync('start "" "' + url + '"', { stdio: 'ignore', windowsHide: true, timeout: 8000, shell: 'cmd.exe' })],
+    ['powershell', () => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Start-Process "' + url + '"'], { stdio: 'ignore', windowsHide: true, timeout: 12000 })],
+  ]
+  for (const [name, run] of strategies) {
+    try {
+      run()
+      logInfo('browser', '已用 ' + name + ' 打开管理页')
+      return true
+    } catch (e) {
+      logWarn('browser', '用 ' + name + ' 打开失败：' + String(e?.message ?? e).split('\n')[0].slice(0, 120))
+    }
+  }
+  logWarn('browser', '自动打开浏览器全部失败，请手动访问 ' + url)
+  return false
 }
 
 /** 解析身份：组织、设备、模型目录。登录前后都会调用。 */
@@ -700,7 +723,7 @@ async function boot() {
   console.log('[capy] Cuko Provider 运行在 http://127.0.0.1:' + actualPort)
   console.log('[capy] 管理页: ' + pageUrl)
   console.log('[capy] 模型: ' + cfg.models.filter((m) => m.enabled !== false).map((m) => m.id).join(', '))
-  if (process.env.CAPY_NO_OPEN !== '1') setTimeout(() => { if (openBrowser(pageUrl)) console.log('[capy] 已尝试打开管理页') }, 300)
+  if (process.env.CAPY_NO_OPEN !== '1') setTimeout(() => { openBrowser(pageUrl) }, 300)
 }
 
 boot().catch((e) => {
