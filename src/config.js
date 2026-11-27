@@ -20,7 +20,9 @@ export const ROOT = (() => {
   if (process.env.CUKO_ROOT) return path.resolve(process.env.CUKO_ROOT)
   const exeDir = path.dirname(process.execPath)
   const bundled = !/^node(\.exe)?$/i.test(path.basename(process.execPath))
-  return bundled ? exeDir : path.resolve(import.meta.dirname, '..')
+  // 单文件 exe 里 import.meta.dirname 是 undefined（代码是从 data: URL 加载的）
+  if (bundled || import.meta.dirname === undefined) return exeDir
+  return path.resolve(import.meta.dirname, '..')
 })()
 
 /**

@@ -21,6 +21,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { getSessionToken } from './src/capy/auth.js'
 import { CapyClient, buildHeaders } from './src/capy/client.js'
+import sea from 'node:sea'
 import { loadConfig, saveConfig, ROOT, DATA_DIR } from './src/config.js'
 import { resolveModelCaps, fallbackCaps } from './src/catalog.js'
 import { getSession, setSession, seenRequest, markRequest } from './src/store.js'
@@ -444,20 +445,38 @@ async function handleResponses(req, res) {
   }
 }
 
+/**
+ * 读管理页。
+ *
+ * 打包成单文件 exe 后没有 ui/ 目录，页面被塞进 exe 资源里，走 `node:sea` 取。
+ * 开发时仍然从磁盘读，方便改完刷新即见效。
+ */
 function readUi() {
+  if (sea.isSea()) {
+    try { return sea.getAsset('ui/index.html', 'utf8') } catch {}
+  }
   try { return fs.readFileSync(path.join(ROOT, 'ui', 'index.html'), 'utf8') } catch { return null }
+}
+
+/** 读静态资源（图片等二进制）。 */
+function readUiAsset(name) {
+  if (sea.isSea()) {
+    try { return Buffer.from(sea.getAsset('ui/assets/' + name)) } catch {}
+  }
+  try { return fs.readFileSync(path.join(ROOT, 'ui', 'assets', name)) } catch { return null }
 }
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1')
   try {
     if (req.method === 'GET' && url.pathname.startsWith('/ui/assets/')) {
-      const file = path.join(ROOT, 'ui', 'assets', path.basename(url.pathname))
-      if (!fs.existsSync(file)) return sendJson(res, 404, { code: 'invalid_request', message: 'not found' })
-      const ext = path.extname(file).toLowerCase()
+      const assetName = path.basename(url.pathname)
+      const buf = readUiAsset(assetName)
+      if (buf === null) return sendJson(res, 404, { code: 'invalid_request', message: 'not found' })
+      const ext = path.extname(assetName).toLowerCase()
       const type = ext === '.png' ? 'image/png' : ext === '.jpg' ? 'image/jpeg' : ext === '.svg' ? 'image/svg+xml' : 'application/octet-stream'
       res.writeHead(200, { 'Content-Type': type })
-      return res.end(fs.readFileSync(file))
+      return res.end(buf)
     }
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
       const html = readUi()
@@ -562,8 +581,6 @@ const server = http.createServer(async (req, res) => {
   }
 })
 
-await refreshIdentity(true)
-{ const info = startDeviceTunnel(); if (info !== null) console.log('[capy] 无头设备 ' + info.deviceId.slice(0, 18) + '… 上线中') }
 
 
 /** 默认 3100，被占用就一路往上加。 */
@@ -666,10 +683,27 @@ function watchBrowserLogin(port) {
   })()
 }
 
-const actualPort = await listenFrom(cfg.port)
-cfg.port = actualPort
-const pageUrl = 'http://127.0.0.1:' + actualPort + '/'
-console.log('[capy] Cuko Provider 运行在 http://127.0.0.1:' + actualPort)
-console.log('[capy] 管理页: ' + pageUrl)
-console.log('[capy] 模型: ' + cfg.models.filter((m) => m.enabled !== false).map((m) => m.id).join(', '))
-if (process.env.CAPY_NO_OPEN !== '1') setTimeout(() => { if (openBrowser(pageUrl)) console.log('[capy] 已尝试打开管理页') }, 300)
+/**
+ * 启动流程。
+ *
+ * 不用顶层 await：打包成单文件 exe 时入口必须是 CommonJS，
+ * 而 CJS 不支持顶层 await，所以启动逻辑收进这里统一调用。
+ */
+async function boot() {
+  await refreshIdentity(true)
+  const info = startDeviceTunnel()
+  if (info !== null) console.log('[capy] 无头设备 ' + info.deviceId.slice(0, 18) + '… 上线中')
+
+  const actualPort = await listenFrom(cfg.port)
+  cfg.port = actualPort
+  const pageUrl = 'http://127.0.0.1:' + actualPort + '/'
+  console.log('[capy] Cuko Provider 运行在 http://127.0.0.1:' + actualPort)
+  console.log('[capy] 管理页: ' + pageUrl)
+  console.log('[capy] 模型: ' + cfg.models.filter((m) => m.enabled !== false).map((m) => m.id).join(', '))
+  if (process.env.CAPY_NO_OPEN !== '1') setTimeout(() => { if (openBrowser(pageUrl)) console.log('[capy] 已尝试打开管理页') }, 300)
+}
+
+boot().catch((e) => {
+  console.error('[capy] 启动失败：' + String(e?.message ?? e))
+  process.exit(1)
+})

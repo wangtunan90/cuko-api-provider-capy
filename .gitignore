@@ -6,3 +6,5 @@ _ofm_latest/
 _wb/
 *.log
 .DS_Store
+
+dist/
