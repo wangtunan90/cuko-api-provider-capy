@@ -628,148 +628,36 @@ function listenFrom(startPort, attempts = 60) {
  * 这里改成同步执行并逐个兜底，失败原因一定落到日志里。
  */
 /**
- * 从注册表解析「默认浏览器」的可执行文件路径。
+ * 用系统默认浏览器打开管理页。
  *
- * 前面几种方式都要经过系统外壳（cmd / rundll32 / PowerShell），
- * 某些环境下它们会返回成功却什么都不做。直接拿到 exe 再启动最可靠。
- */
-function resolveDefaultBrowserExe() {
-  // UserChoice 下 ProgId 是**命名值**，不是默认值，所以 /ve 查不到，必须指定 /v
-  const readReg = (key, valueName) => {
-    try {
-      const args = ['query', key]
-      args.push(valueName === null ? '/ve' : '/v', ...(valueName === null ? [] : [valueName]))
-      const out = execFileSync('reg', args, { encoding: 'utf8', windowsHide: true, timeout: 5000 })
-      const m = out.match(/REG_SZ\s+(.+?)\s*$/m)
-      return m?.[1]?.trim() ?? null
-    } catch { return null }
-  }
-  try {
-    // 1) 用户在「默认应用」里选的 ProgId
-    const progId = readReg('HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\http\\UserChoice', 'ProgId')
-    if (progId !== null) {
-      const cmd = readReg('HKCR\\' + progId + '\\shell\\open\\command', null)
-      const exe = cmd?.match(/^"([^"]+)"|^([^\s]+)/)
-      const path = (exe?.[1] ?? exe?.[2] ?? '').trim()
-      if (path.length > 0 && fs.existsSync(path)) return path
-    }
-    // 2) http 协议本身的处理命令
-    const cmd = readReg('HKCR\\http\\shell\\open\\command', null)
-    const exe = cmd?.match(/^"([^"]+)"|^([^\s]+)/)
-    const path = (exe?.[1] ?? exe?.[2] ?? '').trim()
-    if (path.length > 0 && fs.existsSync(path)) return path
-  } catch {}
-  return null
-}
-
-/**
- * 用独立 profile 起一个全新浏览器实例（参考项目 cuko-api-quick 的做法）。
+ * 直接照搬参考项目 cuko-api-quick/bridge/open-browser.js 的实现：
+ *   1. exec('start "" "<url>"')        —— 走 ShellExecute
+ *   2. rundll32 url.dll,FileProtocolHandler
+ *   3. PowerShell Start-Process
  *
- * 为什么需要：如果用户当前的 Chrome 是**以管理员身份运行**的，
- * 普通权限的程序既不能把 URL 交接给它（Windows 禁止低权限→高权限传递），
- * ShellExecute 那几种方式也会静默失败。
- * 自己起一个实例就不存在交接问题——像参考项目那样。
+ * 不做"直接 spawn 浏览器"、不做"页面是否加载"的验证——那两样都是我自作聪明加的，
+ * 反而引入了权限交接失败、重复开标签的问题。这里只做一件事：把 URL 交给系统。
  */
-function launchBrowserWithProfile(url) {
-  const exe = resolveDefaultBrowserExe()
-  if (exe === null) return false
-  const profile = path.join(DATA_DIR, 'browser-profile')
-  try { fs.mkdirSync(profile, { recursive: true }) } catch {}
-  try {
-    const child = spawn(exe, [
-      '--user-data-dir=' + profile,
-      '--no-first-run',
-      '--no-default-browser-check',
-      url,
-    ], { detached: true, stdio: 'ignore', windowsHide: false })
-    child.on('error', (e) => logWarn('browser', '独立实例启动报错：' + String(e?.message ?? e)))
-    child.on('exit', (code) => logInfo('browser', '独立实例子进程退出 code=' + code))
-    child.unref()
-    logInfo('browser', '用独立 profile 启动 ' + exe)
-    return true
-  } catch (e) {
-    logWarn('browser', '独立实例启动失败：' + String(e?.message ?? e).slice(0, 120))
-    return false
-  }
-}
-
-/** 直接拉起浏览器（不经外壳），失败返回 false。 */
-function countBrowserProcesses() {
-  try {
-    const out = execFileSync('tasklist', ['/FI', 'IMAGENAME eq chrome.exe', '/NH'], { encoding: 'utf8', windowsHide: true, timeout: 5000 })
-    return (out.match(/chrome\.exe/gi) ?? []).length
-  } catch { return -1 }
-}
-
-function launchBrowserDirect(url) {
-  const exe = resolveDefaultBrowserExe()
-  if (exe === null) return false
-  const before = countBrowserProcesses()
-  try {
-    const child = spawn(exe, [url], { detached: true, stdio: 'ignore', windowsHide: false })
-    child.on('error', (e) => logWarn('browser', 'direct 子进程报错：' + String(e?.message ?? e)))
-    child.on('exit', (code) => logInfo('browser', 'direct 子进程退出 code=' + code))
-    child.unref()
-    logInfo('browser', '直接启动 ' + exe + '（启动前浏览器进程数 ' + before + '）')
-    return true
-  } catch (e) {
-    logWarn('browser', '直接启动失败：' + String(e?.message ?? e).slice(0, 120))
-    return false
-  }
-}
-
-async function openBrowser(url, opts = {}) {
-  // verify:false 用于"已经确认有实例在跑"的场景——页面不会重新加载，验证必然失败
-  const verify = opts.verify !== false
-  // 顺序照抄参考项目 cuko-api-quick/bridge/open-browser.js：start → rundll32 → powershell。
-  // 不能把 rundll32 放前面：它会立刻返回 0 但什么都不做，后面的 start 就永远轮不到。
-  // start 的第一个空参数是窗口标题占位，省了的话 URL 会被当成标题、打不开。
-  const clean = url.replace(/"/g, '')
-  // start 用异步 exec（stdio 走管道），与参考项目 cuko-api-quick 完全一致。
-  // 之前用 execSync + stdio:'ignore' 把子进程标准流全断开，start 会静默失效。
-  const strategies = [
-    ['direct', () => { if (!launchBrowserDirect(clean)) throw new Error('未能从注册表解析默认浏览器') }],
-    // 独立实例：不受"现有 Chrome 以管理员运行"影响，优先级仅次于 direct
-    ['profile', () => { if (!launchBrowserWithProfile(clean)) throw new Error('无法用独立 profile 启动浏览器') }],
-    ['start', () => new Promise((resolve, reject) => {
-      exec('start "" "' + clean + '"', { windowsHide: true, timeout: 8000 }, (err, stdout, stderr) => {
-        if (err) reject(new Error(String(err.message ?? err).split('\n')[0] + (stderr ? ' | ' + String(stderr).slice(0, 80) : '')))
-        else resolve()
+function openBrowser(url) {
+  return new Promise((resolve) => {
+    if (!url) { resolve(false); return }
+    const clean = url.replace(/"/g, '')
+    exec('start "" "' + clean + '"', { windowsHide: true }, (err) => {
+      if (!err) { logInfo('browser', 'start 打开命令已发出'); resolve(true); return }
+      logWarn('browser', 'start 失败：' + String(err.message).split('\n')[0].slice(0, 100))
+      execFile('rundll32.exe', ['url.dll,FileProtocolHandler', clean], { windowsHide: true }, (err2) => {
+        if (!err2) { logInfo('browser', 'rundll32 打开命令已发出'); resolve(true); return }
+        execFile('powershell.exe', [
+          '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden',
+          '-Command', 'Start-Process "' + clean + '"',
+        ], { windowsHide: true }, (err3) => {
+          if (!err3) logInfo('browser', 'powershell 打开命令已发出')
+          else logWarn('browser', '自动打开浏览器全部失败，请手动访问 ' + clean)
+          resolve(!err3)
+        })
       })
-    })],
-    // explorer 直接处理 URL，同样走默认浏览器，但不经过 cmd 解析
-    ['explorer', () => spawn('explorer.exe', [clean], { detached: true, stdio: 'ignore', windowsHide: false })],
-    ['rundll32', () => execFileSync('rundll32.exe', ['url.dll,FileProtocolHandler', clean], { stdio: 'ignore', windowsHide: true, timeout: 8000 })],
-    ['powershell', () => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', 'Start-Process "' + clean + '"'], { stdio: 'ignore', windowsHide: true, timeout: 12000 })],
-  ]
-  // 不只"发出命令"，还要确认页面真被访问了。
-  // rundll32 这类命令会静默返回成功却什么都不做，只靠返回值判断会误判。
-  for (const [name, run] of strategies) {
-    const since = Date.now()
-    try {
-      await run()
-    } catch (e) {
-      logWarn('browser', name + ' 执行失败：' + String(e?.message ?? e).split('\n')[0].slice(0, 120))
-      continue
-    }
-    if (!verify) { logInfo('browser', name + ' 已执行（免验证）'); return true }
-    const deadline = Date.now() + 10_000
-    while (Date.now() < deadline) {
-      if (pageLoadedAt > since) {
-        logInfo('browser', name + ' 生效，管理页已加载')
-        return true
-      }
-      if (apiSeenAt > since) {
-        // 页面没重新加载，但浏览器里已有活着的管理页：算成功
-        logInfo('browser', name + ' 生效，浏览器里已有活着的管理页')
-        return true
-      }
-      await new Promise((r) => setTimeout(r, 250))
-    }
-    logWarn('browser', name + ' 执行了但页面没有被访问，换下一种方式')
-  }
-  logWarn('browser', '自动打开浏览器全部失败，请手动访问 ' + url)
-  return false
+    })
+  })
 }
 
 /** 解析身份：组织、设备、模型目录。登录前后都会调用。 */
@@ -881,16 +769,8 @@ async function boot() {
     return
   }
 
-  // 身份刷新可能因为断网一直挂着，最多等 20 秒，超时也继续起服务
-  try {
-    await withTimeout(refreshIdentity(true), 20_000, '身份刷新')
-  } catch (e) {
-    logWarn('boot', '身份刷新失败，先起服务：' + String(e?.message ?? e).slice(0, 120))
-  }
-
-  const info = startDeviceTunnel()
-  if (info !== null) console.log('[capy] 无头设备 ' + info.deviceId.slice(0, 18) + '… 上线中')
-
+  // 先起服务、先开页面，身份刷新放后台。
+  // 之前先 await refreshIdentity 再 listen，光启动就要 5 秒才见浏览器。
   const actualPort = await listenFrom(cfg.port)
   cfg.port = actualPort
   const pageUrl = 'http://127.0.0.1:' + actualPort + '/'
@@ -898,6 +778,17 @@ async function boot() {
   console.log('[capy] 管理页: ' + pageUrl)
   console.log('[capy] 模型: ' + cfg.models.filter((m) => m.enabled !== false).map((m) => m.id).join(', '))
   if (process.env.CAPY_NO_OPEN !== '1') setTimeout(() => { void openBrowser(pageUrl) }, 300)
+
+  // 后台拿身份：页面已经开了，拉到之后再更新界面/起设备隧道
+  void (async () => {
+    try {
+      await withTimeout(refreshIdentity(true), 20_000, '身份刷新')
+      const info = startDeviceTunnel()
+      if (info !== null) console.log('[capy] 无头设备 ' + info.deviceId.slice(0, 18) + '… 上线中')
+    } catch (e) {
+      logWarn('boot', '身份刷新失败（不影响页面）：' + String(e?.message ?? e).slice(0, 120))
+    }
+  })()
 }
 
 process.on('uncaughtException', (e) => {
