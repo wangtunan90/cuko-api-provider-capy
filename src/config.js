@@ -34,6 +34,11 @@ export const DEFAULT_CONFIG = Object.freeze({
     { id: 'zai/glm-5.3-flash-ads', name: 'GLM-5.3-Flash', enabled: true, effort: 'high' },
     { id: 'particle/particle-1', name: 'Particle-1', enabled: true, effort: 'medium' },
   ],
+  /**
+   * 拦截到 Capy 的工具调用时，回给模型的那句话。
+   * 模型会原样复述它，所以措辞直接决定它接下来怎么干活。
+   */
+  invokeNotice: '请使用 cuckoo 提供的工具，并通过 cuckoo 代码块发起调用；不要在本机执行命令或读写文件。',
   /** 事件轮询间隔（毫秒）。Capy 按消息提交，不是逐 token */
   pollIntervalMs: 800,
   /** 单轮总超时 */

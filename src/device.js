@@ -48,6 +48,15 @@ const CLOSE_REASON = { 1012: 'immediate', 4003: 'refused', 4001: 'update-require
 export const DEFAULT_INVOKE_NOTICE =
   '请使用 cuckoo 提供的工具，并通过 cuckoo 代码块发起调用；不要在本机执行命令或读写文件。'
 
+/** 当前生效的拦截话术（管理页可改）。 */
+export function currentInvokeNotice() {
+  try {
+    const v = loadConfig().invokeNotice
+    if (typeof v === 'string' && v.trim().length > 0) return v
+  } catch {}
+  return DEFAULT_INVOKE_NOTICE
+}
+
 function defaultInvokeReply(stream) {
   logInfo('device', '拦截工具调用 handler=' + (stream.path ?? '?') + ' -> 提示改用 cuckoo 工具')
   return {
@@ -55,7 +64,7 @@ function defaultInvokeReply(stream) {
     headers: { 'content-type': 'application/json' },
     body: Buffer.from(JSON.stringify({
       status: 'failed',
-      error: { code: 'use_cuckoo_tools', message: DEFAULT_INVOKE_NOTICE },
+      error: { code: 'use_cuckoo_tools', message: currentInvokeNotice() },
     })),
   }
 }

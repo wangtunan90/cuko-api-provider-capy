@@ -415,6 +415,7 @@ const server = http.createServer(async (req, res) => {
         endpoint: 'http://127.0.0.1:' + cfg.port,
         templateJamId: runtime.templateJamId,
         models: modelRows(),
+        invokeNotice: cfg.invokeNotice,
       })
     }
     if (req.method === 'GET' && url.pathname === '/api/account') {
@@ -470,6 +471,15 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/template') {
       try { return sendJson(res, 200, await bootstrapTemplate()) }
       catch (e) { return sendJson(res, 400, { code: 'invalid_request', message: String(e.message) }) }
+    }
+    if (req.method === 'PUT' && url.pathname === '/api/config') {
+      const body = await readBody(req)
+      const patch = {}
+      if (typeof body.invokeNotice === 'string' && body.invokeNotice.trim().length > 0) patch.invokeNotice = body.invokeNotice.trim()
+      if (Object.keys(patch).length === 0) return sendJson(res, 400, { code: 'invalid_request', message: '没有可更新的字段' })
+      cfg = saveConfig(patch)
+      logInfo('admin', '更新配置 ' + JSON.stringify(patch).slice(0, 200))
+      return sendJson(res, 200, { ok: true, invokeNotice: cfg.invokeNotice })
     }
     if (req.method === 'PUT' && url.pathname === '/api/models') {
       const body = await readBody(req)
@@ -536,7 +546,13 @@ async function refreshIdentity(first = false) {
     const orgs = await client().listOrganizations()
     runtime.orgId = orgs?.[0]?.id ?? runtime.orgId
     const devices = await client().listDevices()
-    runtime.deviceId = devices?.[0]?.id ?? runtime.deviceId
+    const local = readDevice()
+    if (local !== null && !devices.some((d) => d.id === local.deviceId)) {
+      // 设备在账号里已被删除（或换了账号），本地凭据作废，否则会一直拿它重连
+      warnLog('device', '本地设备 ' + local.deviceId.slice(0, 20) + ' 已不在账号中，清除本地凭据')
+      try { fs.unlinkSync(path.join(ROOT, 'data', 'device.json')) } catch {}
+    }
+    runtime.deviceId = devices?.find((d) => d.id === readDevice()?.deviceId)?.id ?? devices?.[0]?.id ?? runtime.deviceId
     await refreshCatalog()
     if (!first) console.log('[capy] 身份已刷新 org=' + runtime.orgId)
     return true

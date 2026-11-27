@@ -47,6 +47,9 @@
   a{color:var(--accent)}
   /* 平铺模式：隐藏步骤条与导航，所有分区同时展示 */
   body.console .steps, body.console #nav { display:none }
+  /* 拦截话术属于高级设置，只在管理台平铺模式露出 */
+  #pane-notice { display:none }
+  body.console #pane-notice { display:block }
   body.console [id^="pane-"] { display:block !important }
   body.console #pane-1 h2::after,
   body.console #pane-2 h2::after,
@@ -98,6 +101,20 @@
     <h2>第 3 步 · 选择模型与思考强度</h2>
     <div id="models"></div>
     <div class="hint">可以只启用你要用的模型。思考强度按模型自身支持的档位下发。</div>
+  </div>
+
+  <!-- 工具调用拦截话术 -->
+  <div class="card" id="pane-notice">
+    <h2>工具调用拦截</h2>
+    <div class="hint" style="margin-top:0">
+      Capy 的 agent 想在本机执行命令时，我们会拦下来，并把下面这句话回给它。<strong>模型会原样复述</strong>，所以措辞直接决定它接下来怎么接话。
+    </div>
+    <textarea id="noticeText" rows="4" style="width:100%;margin-top:10px;background:var(--panel2);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:10px;font-size:13px;font-family:inherit;resize:vertical"></textarea>
+    <div class="row" style="margin-top:10px">
+      <button id="btnSaveNotice">保存话术</button>
+      <button class="ghost" id="btnResetNotice">恢复默认</button>
+      <span class="hint" style="margin:0" id="noticeStatus"></span>
+    </div>
   </div>
 
   <!-- 步骤 4：安装 Cuckoo -->
@@ -276,6 +293,7 @@ async function load() {
     $('endpoint').textContent = info.endpoint
     $('ep2').textContent = info.endpoint
     renderModels(info.models)
+    if (document.activeElement !== $('noticeText')) $('noticeText').value = info.invokeNotice ?? DEFAULT_NOTICE
     renderAccount(account)
     renderDevice(device)
     $('curl').textContent = 'curl -N ' + info.endpoint + '/v1/responses  -H "Content-Type: application/json"  -d \'{"cuckSessionId":"cuck_1","requestId":"req_1","model":"' + (info.models[0]?.id ?? '') + '","input":[{"type":"text","text":"你好"}]}\''
@@ -283,8 +301,34 @@ async function load() {
   } catch (e) { toast('加载失败：' + e.message) }
 }
 
+const DEFAULT_NOTICE = '请使用 cuckoo 提供的工具，并通过 cuckoo 代码块发起调用；不要在本机执行命令或读写文件。'
+
+async function saveNotice() {
+  const el = $('noticeText')
+  if (el === null) return
+  const text = el.value.trim()
+  if (text.length === 0) { toast('话术不能为空'); return }
+  try {
+    await api('PUT', '/api/config', { invokeNotice: text })
+    $('noticeStatus').textContent = '已保存 ' + new Date().toLocaleTimeString()
+    toast('已保存，下一次请求立即生效')
+  } catch (e) { toast('保存失败：' + e.message) }
+}
+
+/** 把服务端当前话术填进文本框（正在编辑时不覆盖）。 */
+async function loadNotice() {
+  const el = $('noticeText')
+  if (el === null) return
+  try {
+    const info = await api('GET', '/api/info')
+    if (document.activeElement !== el) el.value = info.invokeNotice ?? DEFAULT_NOTICE
+  } catch {}
+}
+
 $('btnRefresh').onclick = load
 $('btnRefreshDevice').onclick = async () => { await load(); toast('已刷新') }
+$('btnSaveNotice').onclick = saveNotice
+$('btnResetNotice').onclick = async () => { $('noticeText').value = DEFAULT_NOTICE; await saveNotice() }
 $('btnLogin').onclick = async () => {
   try {
     await api('POST', '/api/login/browser')
@@ -329,6 +373,7 @@ $('btnPrev').onclick = () => { if (current > 1) showStep(current - 1) }
 $('btnNext').onclick = () => { if (blockedReason() === '' && current < 5) showStep(current + 1) }
 
 load()
+loadNotice()
 setInterval(() => { if (current <= 2 || document.body.classList.contains('console')) load() }, 8000)
 const ONBOARDED_KEY = 'cuko-capy-onboarded'
 if (location.hash === '#console' || localStorage.getItem(ONBOARDED_KEY) === '1') {
