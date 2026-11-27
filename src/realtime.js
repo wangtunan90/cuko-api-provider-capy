@@ -211,6 +211,10 @@ export async function* runTurnRealtime(deps, opts = {}) {
           emitted += ev.text
           yield { type: 'delta', text: ev.text }
         } else if (ev.type === 'tool-input-delta' && ev.name === 'message_user' && textStreamed.length === 0) {
+          // 记录每个分片到达时的大小，用来判断"上游是一次性给还是逐片给"
+          const n = (argsRaw.get('__count:' + ev.id) ?? 0) + 1
+          argsRaw.set('__count:' + ev.id, n)
+          if (n <= 8) logInfo('realtime', 'tool-input-delta #' + n + ' 本片 ' + String(ev.text ?? '').length + ' 字节')
           const raw = (argsRaw.get(ev.id) ?? '') + (ev.text ?? '')
           argsRaw.set(ev.id, raw)
           const current = partialJsonText(raw)

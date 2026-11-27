@@ -391,18 +391,17 @@ async function handleResponses(req, res) {
     /**
      * 发送正文增量。
      *
-     * Capy 有两条交付路径：text-delta 是逐字流，message_user 工具调用则是
-     * 参数 JSON 一次性到达。后者会让 Cuckoo 那边"憋一大段突然出现"，
-     * 所以这里对超长块做本地切片，按 24 字一帧、间隔 12ms 铺开。
-     *
-     * 平滑成本很低：1000 字约 42 帧、多花 0.5 秒，换的是可感知的流式效果。
+     * 原则：**上游给多少就转发多少，收到一片转一片**。
+     * 实测 Capy 的 message_user 参数也是逐片下发的（2.5 秒内 8+ 片），
+     * 只是偶尔会一次性给一整块；只有那种超长单块才在本地切开，
+     * 否则会把天然的节奏打乱成整齐的 24 字一帧。
      */
+    const SLICE_THRESHOLD = 200
     const emitText = async (text) => {
-      const SLICE = 24
-      if (text.length <= 60) { emit({ output: [text] }); return }
-      for (let i = 0; i < text.length; i += SLICE) {
-        emit({ output: [text.slice(i, i + SLICE)] })
-        if (i + SLICE < text.length) await new Promise((r) => setTimeout(r, 12))
+      if (text.length <= SLICE_THRESHOLD) { emit({ output: [text] }); return }
+      for (let i = 0; i < text.length; i += 24) {
+        emit({ output: [text.slice(i, i + 24)] })
+        if (i + 24 < text.length) await new Promise((r) => setTimeout(r, 10))
       }
     }
 
