@@ -165,6 +165,24 @@
 </div>
 <div class="toast" id="toast"></div>
 
+<div id="deviceOverlay" style="display:none;position:fixed;inset:0;background:rgba(8,10,14,.82);backdrop-filter:blur(3px);z-index:9999;align-items:center;justify-content:center;padding:24px">
+  <div class="card" style="max-width:520px;text-align:center;margin:0">
+    <h2 style="justify-content:center;border:0;margin-bottom:6px">设备还没连接上</h2>
+    <div class="hint" style="margin-top:0">请等待设备连接后再使用，当前状态会自动更新。</div>
+    <div style="margin:18px 0;font-size:15px">
+      <span class="pill warn" id="ovStatus">—</span>
+    </div>
+    <div class="hint" id="ovTip" style="margin-top:0">
+      首次连接或刚重启时，服务端需要一点时间释放旧会话；若长时间停在这里，
+      可在第 2 步点「注册无头设备」。
+    </div>
+    <div class="row" style="justify-content:center;margin-top:16px">
+      <button class="ghost" id="ovRetry">立即检查</button>
+      <button class="ghost" id="ovBack">返回引导</button>
+    </div>
+  </div>
+</div>
+
 <script>
 const $ = (id) => document.getElementById(id)
 let current = 1
@@ -298,6 +316,7 @@ async function load() {
     if (document.activeElement !== $('noticeText')) $('noticeText').value = info.invokeNotice ?? DEFAULT_NOTICE
     renderAccount(account)
     renderDevice(device)
+    updateDeviceOverlay()
     $('curl').textContent = 'curl -N ' + info.endpoint + '/v1/responses  -H "Content-Type: application/json"  -d \'{"cuckSessionId":"cuck_1","requestId":"req_1","model":"' + (info.models[0]?.id ?? '') + '","input":[{"type":"text","text":"你好"}]}\''
     recomputeStep()
   } catch (e) { toast('加载失败：' + e.message) }
@@ -371,12 +390,29 @@ function exitConsole() {
 }
 $('btnConsole').onclick = () => { localStorage.setItem(ONBOARDED_KEY, '1'); enterConsole() }
 $('btnMode').onclick = exitConsole
+/** 引导走完后，设备不就绪就把整页盖住，避免用户白试。 */
+function updateDeviceOverlay() {
+  const ov = $('deviceOverlay')
+  if (ov === null) return
+  const onboardingDone = document.body.classList.contains('console')
+  const st = state.device?.status ?? '未注册'
+  const ok = st === 'ready'
+  if (onboardingDone && !ok) {
+    $('ovStatus').textContent = st === '未注册' ? '未注册' : st
+    ov.style.display = 'flex'
+  } else {
+    ov.style.display = 'none'
+  }
+}
+
+$('ovRetry').onclick = async () => { await load(); toast('已重新检查') }
+$('ovBack').onclick = () => { exitConsole() }
 $('btnPrev').onclick = () => { if (current > 1) showStep(current - 1) }
 $('btnNext').onclick = () => { if (blockedReason() === '' && current < 5) showStep(current + 1) }
 
 load()
 loadNotice()
-setInterval(() => { if (current <= 2 || document.body.classList.contains('console')) load() }, 8000)
+setInterval(() => { if (current <= 2 || document.body.classList.contains('console')) load() }, 5000)
 const ONBOARDED_KEY = 'cuko-capy-onboarded'
 if (location.hash === '#console' || localStorage.getItem(ONBOARDED_KEY) === '1') {
   setTimeout(enterConsole, 1200)

@@ -66,6 +66,10 @@ function startDeviceTunnel() {
       if (s === 'ready') { tunnelFailStreak = 0; return }
       if (s !== 'closed') return
 
+      // 只有「服务端明确拒绝」才说明是设备令牌的问题。
+      // 1006 / hello-timeout 属于共性问题，换设备也没用，反而会不断产生新设备 ID。
+      if (detail !== 'refused') return
+
       tunnelFailStreak += 1
       if (tunnelFailStreak >= 3 && !reenrolling) {
         // 连不上三次，且从来没进过 ready：多半是设备令牌失效，换一台新的
@@ -286,6 +290,18 @@ async function handleResponses(req, res) {
   if (!modelCfg || modelCfg.enabled === false) {
     return sendJson(res, 400, { code: 'invalid_request', message: '未启用或不存在的模型：' + model })
   }
+  /**
+   * 无头设备没在线时，Capy 侧的工具调用会全部悬空，请求只能白等几十秒。
+   * 这里直接快速失败，并把**当前设备状态**告诉调用方，便于用户判断要不要等。
+   */
+  if (readDevice() !== null && tunnelStatus !== 'ready') {
+    return sendJson(res, 503, {
+      code: 'device_unavailable',
+      message: '无头设备未就绪（当前状态：' + tunnelStatus + '），请等待设备连接后重试',
+      deviceStatus: tunnelStatus,
+    })
+  }
+
   if (seenRequest(requestId)) {
     return sendJson(res, 409, { code: 'idempotency_conflict', message: '重复的 requestId' })
   }
