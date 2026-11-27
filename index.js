@@ -766,6 +766,9 @@ async function detectExistingInstance() {
 }
 
 async function boot() {
+  // 允许用环境变量临时指定端口：CI 冒烟测试、多实例调试都靠它
+  const envPort = Number(process.env.CUKO_PORT ?? process.env.CUKO_HTTP_PORT ?? NaN)
+  if (Number.isInteger(envPort) && envPort > 0) cfg.port = envPort
   // 一开始就出声：之前"双击后什么都没有"就是因为日志要等到 listen 之后才出现
   console.log('[capy] 启动中…')
   logInfo('boot', '开始启动 dir=' + DATA_DIR)
