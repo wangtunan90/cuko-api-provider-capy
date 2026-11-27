@@ -616,12 +616,14 @@ function listenFrom(startPort, attempts = 60) {
  * 这里改成同步执行并逐个兜底，失败原因一定落到日志里。
  */
 function openBrowser(url) {
-  // 顺序有讲究：rundll32 直接走 ShellExecute，不经过 cmd 解析参数，
-  // 实测在打包后的 exe 里最可靠；cmd start 有时候返回 0 却什么也没打开。
+  // 顺序照抄参考项目 cuko-api-quick/bridge/open-browser.js：start → rundll32 → powershell。
+  // 不能把 rundll32 放前面：它会立刻返回 0 但什么都不做，后面的 start 就永远轮不到。
+  // start 的第一个空参数是窗口标题占位，省了的话 URL 会被当成标题、打不开。
+  const clean = url.replace(/"/g, '')
   const strategies = [
-    ['rundll32', () => execFileSync('rundll32.exe', ['url.dll,FileProtocolHandler', url], { stdio: 'ignore', windowsHide: true, timeout: 8000 })],
-    ['start', () => execSync('start "" "' + url + '"', { stdio: 'ignore', windowsHide: true, timeout: 8000, shell: 'cmd.exe' })],
-    ['powershell', () => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Start-Process "' + url + '"'], { stdio: 'ignore', windowsHide: true, timeout: 12000 })],
+    ['start', () => execSync('start "" "' + clean + '"', { stdio: 'ignore', windowsHide: true, timeout: 8000 })],
+    ['rundll32', () => execFileSync('rundll32.exe', ['url.dll,FileProtocolHandler', clean], { stdio: 'ignore', windowsHide: true, timeout: 8000 })],
+    ['powershell', () => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', 'Start-Process "' + clean + '"'], { stdio: 'ignore', windowsHide: true, timeout: 12000 })],
   ]
   for (const [name, run] of strategies) {
     try {
