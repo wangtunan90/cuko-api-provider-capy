@@ -663,12 +663,23 @@ function resolveDefaultBrowserExe() {
 }
 
 /** 直接拉起浏览器（不经外壳），失败返回 false。 */
+function countBrowserProcesses() {
+  try {
+    const out = execFileSync('tasklist', ['/FI', 'IMAGENAME eq chrome.exe', '/NH'], { encoding: 'utf8', windowsHide: true, timeout: 5000 })
+    return (out.match(/chrome\.exe/gi) ?? []).length
+  } catch { return -1 }
+}
+
 function launchBrowserDirect(url) {
   const exe = resolveDefaultBrowserExe()
   if (exe === null) return false
+  const before = countBrowserProcesses()
   try {
-    spawn(exe, [url], { detached: true, stdio: 'ignore', windowsHide: false }).unref()
-    logInfo('browser', '直接启动 ' + exe)
+    const child = spawn(exe, [url], { detached: true, stdio: 'ignore', windowsHide: false })
+    child.on('error', (e) => logWarn('browser', 'direct 子进程报错：' + String(e?.message ?? e)))
+    child.on('exit', (code) => logInfo('browser', 'direct 子进程退出 code=' + code))
+    child.unref()
+    logInfo('browser', '直接启动 ' + exe + '（启动前浏览器进程数 ' + before + '）')
     return true
   } catch (e) {
     logWarn('browser', '直接启动失败：' + String(e?.message ?? e).slice(0, 120))
@@ -693,6 +704,8 @@ async function openBrowser(url, opts = {}) {
         else resolve()
       })
     })],
+    // explorer 直接处理 URL，同样走默认浏览器，但不经过 cmd 解析
+    ['explorer', () => spawn('explorer.exe', [clean], { detached: true, stdio: 'ignore', windowsHide: false })],
     ['rundll32', () => execFileSync('rundll32.exe', ['url.dll,FileProtocolHandler', clean], { stdio: 'ignore', windowsHide: true, timeout: 8000 })],
     ['powershell', () => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', 'Start-Process "' + clean + '"'], { stdio: 'ignore', windowsHide: true, timeout: 12000 })],
   ]
@@ -707,7 +720,7 @@ async function openBrowser(url, opts = {}) {
       continue
     }
     if (!verify) { logInfo('browser', name + ' 已执行（免验证）'); return true }
-    const deadline = Date.now() + 4000
+    const deadline = Date.now() + 10_000
     while (Date.now() < deadline) {
       if (pageLoadedAt > since) {
         logInfo('browser', name + ' 生效，管理页已加载')
