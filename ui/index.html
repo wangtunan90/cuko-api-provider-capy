@@ -243,7 +243,7 @@ function renderModels(rows) {
     // 当前配置值一定要出现在选项里，否则浏览器会悄悄回落到第一项
     const list = [...new Set([...(m.efforts.length ? m.efforts : ['default']), ...(m.effort ? [m.effort] : [])])]
     const opts = list
-      .map((e) => '<option value="' + e + '"' + (e === m.effort ? ' selected' : '') + '>' + e + '</option>').join('')
+      .map((e) => '<option value="' + e + '"' + (e === m.effort ? ' selected' : '') + '>' + (e === 'none' ? '关闭' : e) + '</option>').join('')
     return '<div class="model">' +
       '<div style="flex:1;min-width:150px">' +
         '<div class="name">' + m.name + ' <span class="tag ' + (m.enabled ? 'on' : '') + '">' + (m.enabled ? '已启用' : '已停用') + '</span></div>' +

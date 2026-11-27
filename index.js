@@ -171,7 +171,8 @@ function modelRows() {
     name: m.name,
     enabled: m.enabled !== false,
     effort: m.effort ?? modelCaps[m.id]?.defaultEffort ?? null,
-    efforts: modelCaps[m.id]?.efforts ?? fallbackCaps([m.id])[m.id].efforts,
+    // 首位放「关闭思考」：Capy 认 reasoningMode:"none"（实测建会话成功、思考 0 字）
+    efforts: ['none', ...(modelCaps[m.id]?.efforts ?? fallbackCaps([m.id])[m.id].efforts)],
     defaultEffort: modelCaps[m.id]?.defaultEffort ?? null,
     context: modelCaps[m.id]?.context ?? null,
     output: modelCaps[m.id]?.output ?? null,
@@ -405,6 +406,15 @@ async function handleResponses(req, res) {
       }
     }
 
+    /**
+     * 是否对调用方隐藏思考过程。
+     *
+     * Capy 的 reasoningMode:"none" 只降低思考预算，agent 框架仍然会推理
+     * （实测几个"轻档"思考量都在 400~1000 字）。所以这里在转发层直接挡掉 think，
+     * 让 Cuckoo 侧表现为"没有思考"，同时仍然发 none 尽力少算。
+     */
+    const suppressThink = modelCfg.effort === 'none'
+
     /** 消费一条产出流，统一把增量写进 SSE。 */
     const consume = async (gen, idleGiveUpMs = 0) => {
       let emitted = false
@@ -413,7 +423,7 @@ async function handleResponses(req, res) {
       const t0 = Date.now()
       for await (const chunk of gen) {
         if (chunk.type === 'delta') { emitted = true; sawAny = true; chars += chunk.text.length; await emitText(chunk.text) }
-        else if (chunk.type === 'think') { sawAny = true; emit({ think: chunk.text }) }
+        else if (chunk.type === 'think') { sawAny = true; if (!suppressThink) emit({ think: chunk.text }) }
         else if (chunk.type === 'done') {
           logInfo('turn', '完成 jam=' + jamId.slice(0, 18) + ' 正文=' + chars + '字 耗时=' + (Date.now() - t0) + 'ms')
           // output_tokens=0 且一个字都没吐，说明这轮实际上没产出，不能当成功收尾
