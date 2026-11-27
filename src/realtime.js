@@ -133,6 +133,9 @@ export async function* runTurnRealtime(deps, opts = {}) {
   let firstDeltaAt = 0
   const t0 = Date.now()
   let usage = null
+  /** 最近一次收到任何事件的时间，以及多久没事件算卡死。 */
+  let lastActivityAt = Date.now()
+  const STALL_MS = Number(process.env.CAPY_STALL_MS ?? 45_000)
   let finished = false
 
   try {
@@ -141,6 +144,11 @@ export async function* runTurnRealtime(deps, opts = {}) {
       signal?.throwIfAborted?.()
 
       if (queue.length === 0) {
+        if (Date.now() - lastActivityAt > STALL_MS) {
+          logWarn('realtime', '上游 ' + Math.round((Date.now() - lastActivityAt) / 1000) + 's 无任何事件，判定卡死')
+          yield { type: 'error', code: 'stalled', message: '上游超过 ' + Math.round(STALL_MS / 1000) + ' 秒没有任何响应（Capy 侧可能卡在设备调用上）' }
+          return
+        }
         if (closed) { yield { type: 'error', message: 'WS 已断开' }; return }
         await Promise.race([
           new Promise((r) => { notify = r }),
@@ -151,9 +159,10 @@ export async function* runTurnRealtime(deps, opts = {}) {
       }
 
       const item = queue.shift()
+      lastActivityAt = Date.now()
       if (item.kind === 'llm') {
         const ev = item.event ?? {}
-      seen.set(ev.type, (seen.get(ev.type) ?? 0) + 1)
+        seen.set(ev.type, (seen.get(ev.type) ?? 0) + 1)
         if (ev.type === 'reasoning-delta' && typeof ev.text === 'string' && ev.text.length > 0) {
           // 思考内容单独走 think 通道，和正文互不干扰
           yield { type: 'think', text: ev.text }

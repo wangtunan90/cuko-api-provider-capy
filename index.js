@@ -331,18 +331,19 @@ async function handleResponses(req, res) {
     /** 消费一条产出流，统一把增量写进 SSE。 */
     const consume = async (gen, idleGiveUpMs = 0) => {
       let emitted = false
+      let sawAny = false
       const t0 = Date.now()
       for await (const chunk of gen) {
-        if (chunk.type === 'delta') { emitted = true; emit({ output: [chunk.text] }) }
-        else if (chunk.type === 'think') emit({ think: chunk.text })
+        if (chunk.type === 'delta') { emitted = true; sawAny = true; emit({ output: [chunk.text] }) }
+        else if (chunk.type === 'think') { sawAny = true; emit({ think: chunk.text }) }
         else if (chunk.type === 'done') {
           // output_tokens=0 且一个字都没吐，说明这轮实际上没产出，不能当成功收尾
           if (!emitted) return { ok: false, emitted: false, empty: true, usage: chunk.usage }
           write('done', { finishReason: 'stop', usage: chunk.usage })
           return { ok: true, emitted }
         }
-        else if (chunk.type === 'error') return { ok: false, emitted, error: chunk.message }
-        if (idleGiveUpMs > 0 && !emitted && Date.now() - t0 > idleGiveUpMs) return { ok: false, emitted, idle: true }
+        else if (chunk.type === 'error') return { ok: false, emitted, error: chunk.message, code: chunk.code }
+        if (idleGiveUpMs > 0 && !sawAny && Date.now() - t0 > idleGiveUpMs) return { ok: false, emitted, idle: true }
       }
       return { ok: false, emitted }
     }
@@ -353,6 +354,11 @@ async function handleResponses(req, res) {
     let emittedChars = 0
     const first = await consume(await startRealtime(), messageSentOnCreate ? 8000 : 0)
     if (first.ok) return
+    if (first.code === 'stalled') {
+      logError('turn', '判定卡死 jam=' + jamId.slice(0, 18) + ' ' + first.error)
+      write('error', { code: 'request_timeout', message: first.error })
+      return
+    }
     if (first.emitted) { write('done', { finishReason: 'stop', usage: EMPTY_USAGE }); return }
 
     if (!messageSentOnCreate) {
