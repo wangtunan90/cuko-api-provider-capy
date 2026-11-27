@@ -19,7 +19,6 @@ import http from 'node:http'
 import { execFileSync, exec, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
-import os from 'node:os'
 import path from 'node:path'
 import { getSessionToken } from './src/capy/auth.js'
 import { CapyClient, buildHeaders } from './src/capy/client.js'
@@ -494,7 +493,6 @@ async function handleResponses(req, res) {
     logInfo('turn', '结束 jam=' + jamId.slice(0, 18) + ' 耗时=' + (Date.now() - startedAt) + 'ms 首帧=' + (firstFrame ? '否' : '是'))
     clearInterval(keepAlive)
     if (firstFrame) forgetRequest(requestId)
-    if (firstFrame) forgetRequest(requestId)
     locks.delete(jamId)
     if (!res.writableEnded) res.end()
   }
@@ -887,5 +885,4 @@ boot().catch((e) => {
   console.error('[capy] 启动失败：' + String(e?.message ?? e))
   process.exit(1)
 })
-
 
