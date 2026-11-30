@@ -473,7 +473,19 @@ async function handleResponses(req, res) {
       }), 0)
       if (readOnly.ok) return
       if (readOnly.emitted) { logWarn('turn', '只读兜底吐字不完整 jam=' + jamId.slice(0, 18)); write('done', { finishReason: 'stop', truncated: true, usage: EMPTY_USAGE }); return }
-      write('error', { code: 'provider_unavailable', message: first.error ?? 'realtime 通道未产出内容（只读兜底也没捞到）' })
+      // 把真正的原因带给调用方：之前丢了 readOnly.error，用户只能看到一句笼统提示。
+      const devNote = tunnelStatus === 'ready' ? '设备在线' : '设备状态 ' + tunnelStatus
+      const reason = readOnly.error
+        ? 'Capy 拒绝了这次续接：' + String(readOnly.error).slice(0, 140)
+        : readOnly.empty
+          ? 'Capy 这一轮没有产生任何回复（' + devNote + '）'
+          : first.error ?? ('实时通道与轮询都没有拿到内容（' + devNote + '）')
+      logError('turn', '续接失败 jam=' + jamId.slice(0, 18)
+        + ' device=' + tunnelStatus
+        + ' ws=' + JSON.stringify({ code: first.code ?? null, empty: first.empty ?? false, error: first.error ?? null })
+        + ' poll=' + JSON.stringify({ error: readOnly.error ?? null, empty: readOnly.empty ?? false })
+        + ' → ' + reason)
+      write('error', { code: 'provider_unavailable', message: reason })
       return
     }
 
@@ -482,7 +494,7 @@ async function handleResponses(req, res) {
     if (polled.ok) return
     if (polled.empty) {
       logError('turn', '本轮无产出 jam=' + jamId.slice(0, 18) + ' usage=' + JSON.stringify(polled.usage ?? null))
-      write('error', { code: 'provider_unavailable', message: 'Capy 本轮没有返回任何内容（可能是设备掉线或模型拒绝），请重试' })
+      write('error', { code: 'provider_unavailable', message: 'Capy 本轮没有返回任何内容（设备状态 ' + tunnelStatus + '，可能是设备掉线或模型拒绝），请重试' })
       return
     }
     if (polled.error) { write('error', { code: 'provider_unavailable', message: polled.error }); return }
