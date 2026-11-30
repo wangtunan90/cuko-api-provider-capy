@@ -6,9 +6,9 @@
 
 **不需要启动 Capy 桌面客户端。** 模型在 Capy 云端跑，本地只做协议转接。
 
-\`\`\`
+``` 
 Cuko 客户端 ──HTTP/SSE──▶ 本服务 ──HTTPS──▶ api.capy.ai
-\`\`\`
+``` 
 
 ## 特性
 
@@ -30,11 +30,11 @@ Cuko 客户端 ──HTTP/SSE──▶ 本服务 ──HTTPS──▶ api.capy.a
 
 ### 方式二：源码运行（开发）
 
-\`\`\`bash
+``` bash
 git clone https://github.com/wangtunan90/cuko-api-provider-capy.git
 cd cuko-api-provider-capy
 node index.js          # 需要 Node.js >= 22
-\`\`\`
+``` 
 
 ## 数据目录
 
@@ -56,30 +56,30 @@ node index.js          # 需要 Node.js >= 22
 
 ## 接口
 
-\`\`\`bash
+``` bash
 curl http://127.0.0.1:3100/v1/models
 
 curl -N http://127.0.0.1:3100/v1/responses \\
   -H "Content-Type: application/json" \\
   -d '{"cuckSessionId":"c1","requestId":"r1","model":"particle/particle-1","input":[{"type":"text","text":"你好"}]}'
-\`\`\`
+``` 
 
 SSE 帧格式：
 
-\`\`\`text
+``` text
 event: message
 data: {"output":["正文增量"],"think":"思考增量"}
 
 event: done
 data: {"finishReason":"stop","usage":{...}}
-\`\`\`
+``` 
 
 ## 构建
 
-\`\`\`bash
+``` bash
 npm run build:exe     # 生成 dist/cuko-provider-capy.exe（约 99 MB，自带 Node 运行时）
 npm run smoke         # 冒烟测试：启动 exe 并请求接口
-\`\`\`
+``` 
 
 打 \`v*\` tag 会触发 GitHub Actions：构建 → 冒烟测试 → 发布 Release。
 
