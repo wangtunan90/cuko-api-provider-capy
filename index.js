@@ -622,6 +622,10 @@ const server = http.createServer(async (req, res) => {
       try { return sendJson(res, 200, await bootstrapTemplate()) }
       catch (e) { return sendJson(res, 400, { code: 'invalid_request', message: String(e.message) }) }
     }
+    if (req.method === 'GET' && url.pathname === '/api/network') {
+      const info = await egressInfo(url.searchParams.get('force') === '1')
+      return sendJson(res, 200, info)
+    }
     if (req.method === 'PUT' && url.pathname === '/api/config') {
       const body = await readBody(req)
       const patch = {}
@@ -735,6 +739,45 @@ function openBrowser(url) {
       })
     })
   })
+}
+
+/**
+ * 查本机出口 IP 与归属地，供管理页「网络出口」卡片使用。
+ *
+ * 为什么要它：程序用 Node 的 fetch 访问 api.capy.ai，**默认不走系统代理**；
+ * 而浏览器走系统代理。用户装的是系统代理模式 VPN 时，两者出口地区会不一样，
+ * 表现就是「浏览器能登录、程序侧却不可用」。这里把真实出口暴露出来便于比对。
+ */
+let egressCache = { at: 0, data: null }
+async function egressInfo(force = false) {
+  if (!force && Date.now() - egressCache.at < 30_000 && egressCache.data !== null) return egressCache.data
+  const out = {
+    ip: null, country: null, region: null, city: null, org: null,
+    proxies: {
+      HTTPS_PROXY: process.env.HTTPS_PROXY ?? process.env.https_proxy ?? null,
+      HTTP_PROXY: process.env.HTTP_PROXY ?? process.env.http_proxy ?? null,
+      NODE_USE_ENV_PROXY: process.env.NODE_USE_ENV_PROXY ?? null,
+    },
+    error: null,
+    checkedAt: new Date().toISOString(),
+  }
+  try {
+    const res = await fetch('https://www.cloudflare.com/cdn-cgi/trace', { signal: AbortSignal.timeout(6000) })
+    const text = await res.text()
+    out.ip = /ip=([0-9a-f.:]+)/i.exec(text)?.[1] ?? null
+    out.country = /loc=(\w+)/i.exec(text)?.[1] ?? null
+  } catch (e) { out.error = String(e?.message ?? e).slice(0, 100) }
+  try {
+    const res = await fetch('https://ipinfo.io/json', { signal: AbortSignal.timeout(6000) })
+    const j = await res.json()
+    out.city = j.city ?? null
+    out.region = j.region ?? null
+    out.org = j.org ?? null
+    out.ip = out.ip ?? j.ip ?? null
+    out.country = out.country ?? j.country ?? null
+  } catch {}
+  egressCache = { at: Date.now(), data: out }
+  return out
 }
 
 /** 解析身份：组织、设备、模型目录。登录前后都会调用。 */

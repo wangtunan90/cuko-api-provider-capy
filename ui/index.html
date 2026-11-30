@@ -50,6 +50,8 @@
   /* 拦截话术属于高级设置，只在管理台平铺模式露出 */
   #pane-notice { display:none }
   body.console #pane-notice { display:block }
+  #pane-network { display:none }
+  body.console #pane-network { display:block }
   body.console [id^="pane-"] { display:block !important }
   body.console #pane-1 h2::after,
   body.console #pane-2 h2::after,
@@ -100,6 +102,20 @@
     <h2>第 3 步 · 选择模型与思考强度</h2>
     <div id="models"></div>
     <div class="hint">可以只启用你要用的模型。思考强度按模型自身支持的档位下发。</div>
+  </div>
+
+  <!-- 网络出口检测 -->
+  <div class="card" id="pane-network">
+    <h2>网络出口</h2>
+    <div class="hint" style="margin-top:0">
+      程序访问 api.capy.ai 用的是<strong>这台机器</strong>的出口 IP。如果你用的是「系统代理」模式的 VPN，
+      浏览器会走代理、程序默认不走——这里能看到程序真实使用的出口地区。
+    </div>
+    <div id="netResult" class="hint" style="margin-top:10px">未检测</div>
+    <div class="row" style="margin-top:12px">
+      <button id="btnCheckNet">检测出口 IP</button>
+      <span class="hint" style="margin:0" id="netStatus"></span>
+    </div>
   </div>
 
   <!-- 工具调用拦截话术 -->
@@ -349,6 +365,67 @@ async function loadNotice() {
 
 $('btnRefresh').onclick = load
 $('btnRefreshDevice').onclick = async () => { await load(); toast('已刷新') }
+/**
+ * 浏览器侧出口 IP。
+ *
+ * 必须由浏览器自己请求第三方接口才能反映**浏览器的**网络路径；
+ * 若改由本服务代查，量到的永远是程序侧的出口。
+ */
+async function browserEgress() {
+  try {
+    const t = await (await fetch('https://www.cloudflare.com/cdn-cgi/trace?t=' + Date.now(), { cache: 'no-store' })).text()
+    const ip = /ip=([0-9a-f.:]+)/i.exec(t)?.[1]
+    const loc = /loc=(\w+)/i.exec(t)?.[1]
+    if (ip) return { ip, country: loc, region: null, city: null, org: null }
+  } catch {}
+  try {
+    const j = await (await fetch('https://ipwho.is/?t=' + Date.now(), { cache: 'no-store' })).json()
+    if (j && j.ip) return { ip: j.ip, country: j.country_code, region: j.region, city: j.city, org: j.connection?.isp ?? null }
+  } catch {}
+  try {
+    const j = await (await fetch('https://ipinfo.io/json?t=' + Date.now(), { cache: 'no-store' })).json()
+    if (j && j.ip) return { ip: j.ip, country: j.country, region: j.region, city: j.city, org: j.org }
+  } catch {}
+  return null
+}
+
+$('btnCheckNet').onclick = () => checkNetwork(true)
+
+function fmtWhere(o) {
+  if (o === null) return '未知'
+  const where = [o.country, o.region, o.city].filter(Boolean).join(' / ')
+  return (where || '未知') + ' · ' + (o.ip ?? '未知') + (o.org ? ' · ' + o.org : '')
+}
+
+/** 同时检测浏览器与程序两侧的出口，并对比是否一致。 */
+async function checkNetwork(force) {
+  const el = $('netResult')
+  if (el === null) return
+  $('netStatus').textContent = '检测中…'
+  const [server, browser] = await Promise.all([
+    api('GET', '/api/network' + (force ? '?force=1' : '')).catch((e) => ({ error: e.message })),
+    browserEgress(),
+  ])
+  const rows = [
+    '浏览器：' + fmtWhere(browser),
+    '程　序：' + fmtWhere(server),
+  ]
+  let verdict = ''
+  if (browser && server && browser.country && server.country) {
+    verdict = browser.country === server.country
+      ? '<span style="color:#4ade80">两侧地区一致（' + browser.country + '）</span>'
+      : '<span style="color:#f88">两侧地区不一致：浏览器 ' + browser.country + ' / 程序 ' + server.country +
+        '。如果你开着系统代理，说明程序没走代理，Capy 会看到另一个地区。</span>'
+  }
+  const proxyNote = server.proxies && (server.proxies.HTTPS_PROXY || server.proxies.HTTP_PROXY)
+    ? '程序环境变量里配了代理：' + (server.proxies.HTTPS_PROXY ?? server.proxies.HTTP_PROXY)
+    : '程序没有配置代理环境变量（Node 默认直连）'
+  el.innerHTML = rows.join('<br>') + '<br>' + proxyNote + (verdict ? '<br>' + verdict : '') +
+    (server.error ? '<br><span style="color:#f88">程序侧检测失败：' + server.error + '</span>' : '')
+  $('netStatus').textContent = '检查于 ' + new Date().toLocaleTimeString()
+}
+if (document.body.classList.contains('console')) setTimeout(() => { void checkNetwork(false) }, 1200)
+
 $('btnSaveNotice').onclick = saveNotice
 $('btnResetNotice').onclick = async () => { $('noticeText').value = DEFAULT_NOTICE; await saveNotice() }
 $('btnLogin').onclick = async () => {
@@ -378,6 +455,7 @@ $('btnEnroll').onclick = async () => {
 }
 $('btnQQ').onclick = () => { navigator.clipboard?.writeText('250383183'); toast('群号 250383183 已复制') }
 function enterConsole() {
+  setTimeout(() => { void checkNetwork(false) }, 800)
   document.body.classList.add('console')
   $('btnMode').style.display = ''
   const steps = $('steps'); if (steps) steps.style.display = 'none'
