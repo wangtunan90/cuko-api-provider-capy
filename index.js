@@ -638,8 +638,14 @@ const server = http.createServer(async (req, res) => {
       if (typeof body.onboarded === 'boolean') patch.onboarded = body.onboarded
       if (typeof body.proxy === 'string') patch.proxy = body.proxy.trim()
       if (Object.keys(patch).length === 0) return sendJson(res, 400, { code: 'invalid_request', message: '没有可更新的字段' })
+      const proxyBefore = cfg.proxy ?? ''
       cfg = saveConfig(patch)
       logInfo('admin', '更新配置 ' + JSON.stringify(patch).slice(0, 200))
+      // 代理变了就地重启（用户不用手动关开程序）；必须在 return 之前调度
+      if (typeof patch.proxy === 'string' && patch.proxy !== proxyBefore) {
+        logInfo('admin', '代理变更，准备重启进程：' + (patch.proxy || '直连'))
+        setTimeout(() => restartWithProxyEnv(String(cfg.proxy ?? '').trim()), 500)
+      }
       return sendJson(res, 200, { ok: true, invokeNotice: cfg.invokeNotice })
     }
     if (req.method === 'PUT' && url.pathname === '/api/models') {
@@ -761,6 +767,40 @@ let egressCache = { at: 0, data: null }
  * 用户往往不知道 VPN 监听在哪个端口（Clash 7890 与 7897 都常见），
  * 这里直接把系统里配好的那一份读出来，省得他们猜。
  */
+/**
+ * 带着代理环境变量重启自己。
+ *
+ * Node 的 NODE_USE_ENV_PROXY 只在启动时读取，所以改代理必须换进程。
+ * 用 detached + stdio ignore：老进程退出后新进程继续跑，不依赖终端。
+ * 端口会先释放再启动，避免抢占导致端口号漂移。
+ */
+function restartWithProxyEnv(proxy) {
+  const env = { ...process.env, CUKO_PROXY_ACTIVE: proxy }
+  if (proxy) {
+    env.HTTPS_PROXY = proxy
+    env.HTTP_PROXY = proxy
+    env.NODE_USE_ENV_PROXY = '1'
+    env.NO_PROXY = '127.0.0.1,localhost'
+  } else {
+    delete env.HTTPS_PROXY
+    delete env.HTTP_PROXY
+    delete env.NODE_USE_ENV_PROXY
+  }
+  const launch = () => {
+    try {
+      const child = spawn(process.execPath, process.argv.slice(1), { env, detached: true, stdio: 'ignore' })
+      child.unref()
+      logInfo('boot', '已拉起新进程 pid=' + child.pid + '（代理：' + (proxy || '直连') + '）')
+    } catch (e) {
+      logError('boot', '重启进程失败：' + String(e?.message ?? e))
+    }
+    setTimeout(() => process.exit(0), 400)
+  }
+  // 先把监听关掉，保证新进程能拿到同一个端口
+  try { if (typeof server !== 'undefined' && server.close) server.close(() => launch()) } catch { launch() }
+  setTimeout(launch, 800)
+}
+
 function readSystemProxy() {
   if (process.platform !== 'win32') return null
   try {
@@ -904,30 +944,13 @@ async function detectExistingInstance() {
 }
 
 async function boot() {
-  // ---- 出站代理 ----
   // Node 的 NODE_USE_ENV_PROXY 只在**进程启动时**读取，运行时改 process.env 无效
-  // （实测：运行时设置后 fetch 仍走直连）。所以配置了代理就带环境变量重启自己一次。
+  // （实测：运行时设置后 fetch 仍走直连）。所以代理变了就把自己重启成新进程。
   const wantProxy = String(cfg.proxy ?? '').trim()
   const appliedProxy = process.env.CUKO_PROXY_ACTIVE ?? ''
   if (wantProxy !== appliedProxy) {
-    const env = { ...process.env, CUKO_PROXY_ACTIVE: wantProxy }
-    if (wantProxy) {
-      env.HTTPS_PROXY = wantProxy
-      env.HTTP_PROXY = wantProxy
-      env.NODE_USE_ENV_PROXY = '1'
-      env.NO_PROXY = '127.0.0.1,localhost'
-      console.log('[capy] 使用代理 ' + wantProxy + '，正在重启进程使其生效…')
-    } else {
-      delete env.HTTPS_PROXY
-      delete env.HTTP_PROXY
-      delete env.NODE_USE_ENV_PROXY
-      console.log('[capy] 代理已关闭，正在重启进程…')
-    }
-    // 父进程不退出：以「监护」方式运行子进程，控制台窗口不会消失，
-    // 子进程的 stdout 也一直有效（直接 exit 会导致子进程写管道失败）。
-    const child = spawn(process.execPath, process.argv.slice(1), { env, stdio: 'inherit' })
-    child.on('error', (e) => { logError('boot', '重启失败：' + String(e?.message ?? e)); process.exit(1) })
-    child.on('exit', (code) => process.exit(code ?? 0))
+    logInfo('boot', '代理从「' + (appliedProxy || '直连') + '」变为「' + (wantProxy || '直连') + '」，重启进程生效')
+    restartWithProxyEnv(wantProxy)
     return
   }
 

@@ -96,6 +96,7 @@
     <div class="row" style="margin-top:14px">
       <button id="btnEnroll">注册无头设备</button>
       <button class="ghost" id="btnRefreshDevice">刷新</button>
+    <span class="hint" id="deviceAutoHint" style="margin-left:8px"></span>
     </div>
     </div>
 
@@ -535,6 +536,26 @@ let overlayDismissed = false
  * 标记存在服务端 config.json 里，换浏览器/换端口都不会丢；
  * 但仍然**后端状态优先**：没登录、没设备时一律回引导，避免直接撞上遮罩。
  */
+/** 自动注册设备时的防重入标记；失败也只尝试一次，避免轮询里反复重试。 */
+let autoEnrolling = false
+let autoEnrollTried = false
+
+/** 第 2 步缺少设备时自动注册一台（按钮仍然保留，可用于重建）。 */
+async function autoEnrollDevice() {
+  if (autoEnrolling) return
+  autoEnrolling = true
+  $('deviceAutoHint').textContent = '正在自动注册设备…'
+  try {
+    await api('POST', '/api/device/enroll')
+    $('deviceAutoHint').textContent = '设备已自动注册'
+    await load()
+  } catch (e) {
+    $('deviceAutoHint').textContent = '自动注册失败：' + e.message + '（可点上方「注册无头设备」重试）'
+  } finally {
+    autoEnrolling = false
+  }
+}
+
 function syncMode() {
   const signedIn = Boolean(state.account?.signedIn)
   const status = state.device?.status ?? '未注册'
@@ -545,6 +566,8 @@ function syncMode() {
     if (inConsole) exitConsole()
     return
   }
+  // 进到第 2 步但还没有设备 → 自动注册一台，省掉用户点按钮
+  if (!registered && signedIn && current === 2 && !autoEnrolling && !autoEnrollTried) { autoEnrollTried = true; void autoEnrollDevice() }
   if (!registered) {
     if (inConsole) exitConsole()
     return
