@@ -623,6 +623,10 @@ const server = http.createServer(async (req, res) => {
       try { return sendJson(res, 200, await bootstrapTemplate()) }
       catch (e) { return sendJson(res, 400, { code: 'invalid_request', message: String(e.message) }) }
     }
+    if (req.method === 'GET' && url.pathname === '/api/system-proxy') {
+      const proxy = readSystemProxy()
+      return sendJson(res, 200, { platform: process.platform, proxy })
+    }
     if (req.method === 'GET' && url.pathname === '/api/network') {
       const info = await egressInfo(url.searchParams.get('force') === '1')
       return sendJson(res, 200, info)
@@ -751,6 +755,28 @@ function openBrowser(url) {
  * 表现就是「浏览器能登录、程序侧却不可用」。这里把真实出口暴露出来便于比对。
  */
 let egressCache = { at: 0, data: null }
+/**
+ * 读取 Windows 的「系统代理」设置。
+ *
+ * 用户往往不知道 VPN 监听在哪个端口（Clash 7890 与 7897 都常见），
+ * 这里直接把系统里配好的那一份读出来，省得他们猜。
+ */
+function readSystemProxy() {
+  if (process.platform !== 'win32') return null
+  try {
+    const key = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'
+    const out = execFileSync('reg', ['query', key, '/v', 'ProxyServer'], { encoding: 'utf8', windowsHide: true, timeout: 5000 })
+    const m = /REG_SZ\s+(\S+)/.exec(out)
+    if (!m) return null
+    const raw = m[1].trim()
+    // 可能是 127.0.0.1:7897，也可能是 http=host:port;https=host:port
+    const part = /https?=([^;]+)/.exec(raw)?.[1] ?? raw.split(';')[0]
+    const hostPort = part.replace(/^[a-z]+=/, '').trim()
+    if (hostPort.length === 0) return null
+    return hostPort.includes('://') ? hostPort : 'http://' + hostPort
+  } catch { return null }
+}
+
 async function egressInfo(force = false) {
   if (!force && Date.now() - egressCache.at < 30_000 && egressCache.data !== null) return egressCache.data
   const out = {

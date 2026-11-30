@@ -131,6 +131,7 @@
     <input id="proxyInput" placeholder="http://127.0.0.1:7890" style="width:100%;margin-top:10px;background:var(--panel2);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:9px 10px;font-size:13px">
     <div class="row" style="margin-top:10px">
       <button id="btnSaveProxy">保存代理</button>
+      <button class="ghost" id="btnUseSystemProxy">用系统代理</button>
       <button class="ghost" id="btnClearProxy">清除（直连）</button>
       <span class="hint" style="margin:0" id="proxyStatus"></span>
     </div>
@@ -426,6 +427,17 @@ async function saveProxyValue(value) {
   } catch (e) { toast('保存失败：' + e.message) }
 }
 $('btnSaveProxy').onclick = () => saveProxyValue($('proxyInput').value.trim())
+/** 读取 Windows 系统代理并填进输入框（用户往往不知道端口）。 */
+async function useSystemProxy() {
+  try {
+    const r = await api('GET', '/api/system-proxy')
+    if (!r.proxy) { toast('没读到系统代理（可能未开启，或不是 Windows）'); return }
+    $('proxyInput').value = r.proxy
+    $('proxyStatus').textContent = '已填入系统代理：' + r.proxy + '（点保存生效）'
+  } catch (e) { toast('读取失败：' + e.message) }
+}
+$('btnUseSystemProxy').onclick = useSystemProxy
+
 $('btnClearProxy').onclick = () => { $('proxyInput').value = ''; void saveProxyValue('') }
 
 $('btnCheckNet').onclick = () => checkNetwork(true)
