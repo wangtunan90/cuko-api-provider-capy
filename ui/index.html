@@ -52,6 +52,8 @@
   body.console #pane-notice { display:block }
   #pane-network { display:none }
   body.console #pane-network { display:block }
+  #pane-proxy { display:none }
+  body.console #pane-proxy { display:block }
   body.console [id^="pane-"] { display:block !important }
   body.console #pane-1 h2::after,
   body.console #pane-2 h2::after,
@@ -116,6 +118,23 @@
       <button id="btnCheckNet">检测出口 IP</button>
       <span class="hint" style="margin:0" id="netStatus"></span>
     </div>
+  </div>
+
+  <!-- 网络代理 -->
+  <div class="card" id="pane-proxy">
+    <h2>网络代理</h2>
+    <div class="hint" style="margin-top:0">
+      程序访问 api.capy.ai 的流量可以走代理。<strong>不是系统代理</strong>——如果 VPN 只设置了「系统代理」，
+      浏览器会走、程序不会走；在这里填上同一个代理地址即可让程序也走。
+      支持 <code>http://</code> / <code>https://</code> 代理（如 <code>http://127.0.0.1:7890</code>）。留空为直连。
+    </div>
+    <input id="proxyInput" placeholder="http://127.0.0.1:7890" style="width:100%;margin-top:10px;background:var(--panel2);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:9px 10px;font-size:13px">
+    <div class="row" style="margin-top:10px">
+      <button id="btnSaveProxy">保存代理</button>
+      <button class="ghost" id="btnClearProxy">清除（直连）</button>
+      <span class="hint" style="margin:0" id="proxyStatus"></span>
+    </div>
+    <div class="hint" style="margin-top:8px">保存后需要<strong>重启程序</strong>才生效（Node 的代理开关只在启动时读取）。</div>
   </div>
 
   <!-- 工具调用拦截话术 -->
@@ -389,6 +408,26 @@ async function browserEgress() {
   return null
 }
 
+/** 回填当前代理配置。 */
+async function loadProxy() {
+  const el = $('proxyInput')
+  if (el === null) return
+  try {
+    const info = await api('GET', '/api/info')
+    if (document.activeElement !== el) el.value = info.proxy ?? ''
+  } catch {}
+}
+
+async function saveProxyValue(value) {
+  try {
+    await api('PUT', '/api/config', { proxy: value })
+    $('proxyStatus').textContent = value ? '已保存，重启后生效' : '已清除，重启后直连'
+    toast(value ? '已保存代理，重启程序生效' : '已清除代理，重启程序生效')
+  } catch (e) { toast('保存失败：' + e.message) }
+}
+$('btnSaveProxy').onclick = () => saveProxyValue($('proxyInput').value.trim())
+$('btnClearProxy').onclick = () => { $('proxyInput').value = ''; void saveProxyValue('') }
+
 $('btnCheckNet').onclick = () => checkNetwork(true)
 
 function fmtWhere(o) {
@@ -455,6 +494,7 @@ $('btnEnroll').onclick = async () => {
 }
 $('btnQQ').onclick = () => { navigator.clipboard?.writeText('250383183'); toast('群号 250383183 已复制') }
 function enterConsole() {
+  setTimeout(() => { void loadProxy() }, 700)
   setTimeout(() => { void checkNetwork(false) }, 800)
   document.body.classList.add('console')
   $('btnMode').style.display = ''

@@ -566,6 +566,7 @@ const server = http.createServer(async (req, res) => {
         models: modelRows(),
         invokeNotice: cfg.invokeNotice,
         onboarded: cfg.onboarded === true,
+        proxy: cfg.proxy ?? '',
       })
     }
     if (req.method === 'GET' && url.pathname === '/api/account') {
@@ -631,6 +632,7 @@ const server = http.createServer(async (req, res) => {
       const patch = {}
       if (typeof body.invokeNotice === 'string' && body.invokeNotice.trim().length > 0) patch.invokeNotice = body.invokeNotice.trim()
       if (typeof body.onboarded === 'boolean') patch.onboarded = body.onboarded
+      if (typeof body.proxy === 'string') patch.proxy = body.proxy.trim()
       if (Object.keys(patch).length === 0) return sendJson(res, 400, { code: 'invalid_request', message: '没有可更新的字段' })
       cfg = saveConfig(patch)
       logInfo('admin', '更新配置 ' + JSON.stringify(patch).slice(0, 200))
@@ -876,6 +878,33 @@ async function detectExistingInstance() {
 }
 
 async function boot() {
+  // ---- 出站代理 ----
+  // Node 的 NODE_USE_ENV_PROXY 只在**进程启动时**读取，运行时改 process.env 无效
+  // （实测：运行时设置后 fetch 仍走直连）。所以配置了代理就带环境变量重启自己一次。
+  const wantProxy = String(cfg.proxy ?? '').trim()
+  const appliedProxy = process.env.CUKO_PROXY_ACTIVE ?? ''
+  if (wantProxy !== appliedProxy) {
+    const env = { ...process.env, CUKO_PROXY_ACTIVE: wantProxy }
+    if (wantProxy) {
+      env.HTTPS_PROXY = wantProxy
+      env.HTTP_PROXY = wantProxy
+      env.NODE_USE_ENV_PROXY = '1'
+      env.NO_PROXY = '127.0.0.1,localhost'
+      console.log('[capy] 使用代理 ' + wantProxy + '，正在重启进程使其生效…')
+    } else {
+      delete env.HTTPS_PROXY
+      delete env.HTTP_PROXY
+      delete env.NODE_USE_ENV_PROXY
+      console.log('[capy] 代理已关闭，正在重启进程…')
+    }
+    // 父进程不退出：以「监护」方式运行子进程，控制台窗口不会消失，
+    // 子进程的 stdout 也一直有效（直接 exit 会导致子进程写管道失败）。
+    const child = spawn(process.execPath, process.argv.slice(1), { env, stdio: 'inherit' })
+    child.on('error', (e) => { logError('boot', '重启失败：' + String(e?.message ?? e)); process.exit(1) })
+    child.on('exit', (code) => process.exit(code ?? 0))
+    return
+  }
+
   // 允许用环境变量临时指定端口：CI 冒烟测试、多实例调试都靠它
   const envPort = Number(process.env.CUKO_PORT ?? process.env.CUKO_HTTP_PORT ?? NaN)
   if (Number.isInteger(envPort) && envPort > 0) cfg.port = envPort

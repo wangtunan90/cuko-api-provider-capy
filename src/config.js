@@ -81,6 +81,8 @@ export const DEFAULT_CONFIG = Object.freeze({
     { id: 'zai/glm-5.3-flash-ads', name: 'GLM-5.3-Flash', enabled: true, effort: 'max' },
     { id: 'particle/particle-1', name: 'Particle-1', enabled: true, effort: 'high' },
   ],
+  /** 出站代理，例如 http://127.0.0.1:7890；空字符串表示直连。 */
+  proxy: '',
   /** 引导是否已完成。存服务端，换浏览器/换端口都不会丢。 */
   onboarded: false,
   /**
