@@ -136,7 +136,7 @@
       <button class="ghost" id="btnClearProxy">清除（直连）</button>
       <span class="hint" style="margin:0" id="proxyStatus"></span>
     </div>
-    <div class="hint" style="margin-top:8px">保存后需要<strong>重启程序</strong>才生效（Node 的代理开关只在启动时读取）。</div>
+    <div class="hint" style="margin-top:8px">保存后<strong>自动切换代理并重启服务进程</strong>，几秒内生效；页面会自动重新检测出口 IP。</div>
   </div>
 
   <!-- 工具调用拦截话术 -->
@@ -420,11 +420,38 @@ async function loadProxy() {
   } catch {}
 }
 
+/**
+ * 等新进程报告出期望的代理值。
+ *
+ * 不能用「/api/info 有响应」判断：重启前那 400ms 里旧进程还在应答，
+ * 会立刻返回成功，检测到的还是旧进程的环境变量。
+ */
+async function waitProxyApplied(expected, timeoutMs = 25_000) {
+  const t0 = Date.now()
+  while (Date.now() - t0 < timeoutMs) {
+    try {
+      const n = await api('GET', '/api/network?force=1')
+      const cur = n?.proxies?.HTTPS_PROXY ?? ''
+      if (String(cur) === String(expected)) return true
+    } catch {}
+    await new Promise((r) => setTimeout(r, 700))
+  }
+  return false
+}
+
 async function saveProxyValue(value) {
   try {
     await api('PUT', '/api/config', { proxy: value })
-    $('proxyStatus').textContent = value ? '已保存，重启后生效' : '已清除，重启后直连'
-    toast(value ? '已保存代理，重启程序生效' : '已清除代理，重启程序生效')
+    $('proxyStatus').textContent = '已保存，正在切换代理…'
+    toast(value ? '已保存，正在切换代理' : '已清除代理，正在切换')
+    if (!(await waitProxyApplied(value))) {
+      $('proxyStatus').textContent = '服务未在预期时间内恢复，请检查窗口日志'
+      return
+    }
+    await load()
+    await loadProxy()
+    await checkNetwork(true)
+    $('proxyStatus').textContent = '已切换，出口已重新检测'
   } catch (e) { toast('保存失败：' + e.message) }
 }
 $('btnSaveProxy').onclick = () => saveProxyValue($('proxyInput').value.trim())
