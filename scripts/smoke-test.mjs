@@ -7,7 +7,7 @@
  *
  * 用法：node scripts/smoke-test.mjs [exe路径]
  */
-import { spawn } from 'node:child_process'
+import { spawn, execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -72,7 +72,12 @@ try {
     console.error(fs.readFileSync(path.join(logDir, f), 'utf8').trim().split('\n').slice(-10).join('\n'))
   }
 } finally {
-  try { child.kill('SIGKILL') } catch {}
+  // 服务端现在是「监护进程 + 服务进程」两层，必须整棵树杀掉，否则端口不释放
+  if (process.platform === 'win32') {
+    try { execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }) } catch {}
+  } else {
+    try { child.kill('SIGKILL') } catch {}
+  }
   await sleep(500)
   fs.rmSync(work, { recursive: true, force: true })
 }

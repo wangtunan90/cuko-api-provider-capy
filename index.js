@@ -644,7 +644,7 @@ const server = http.createServer(async (req, res) => {
       // 代理变了就地重启（用户不用手动关开程序）；必须在 return 之前调度
       if (typeof patch.proxy === 'string' && patch.proxy !== proxyBefore) {
         logInfo('admin', '代理变更，准备重启进程：' + (patch.proxy || '直连'))
-        setTimeout(() => restartWithProxyEnv(String(cfg.proxy ?? '').trim()), 500)
+        setTimeout(() => process.exit(RESTART_CODE), 400)
       }
       return sendJson(res, 200, { ok: true, invokeNotice: cfg.invokeNotice })
     }
@@ -774,31 +774,48 @@ let egressCache = { at: 0, data: null }
  * 用 detached + stdio ignore：老进程退出后新进程继续跑，不依赖终端。
  * 端口会先释放再启动，避免抢占导致端口号漂移。
  */
-function restartWithProxyEnv(proxy) {
-  const env = { ...process.env, CUKO_PROXY_ACTIVE: proxy }
-  if (proxy) {
-    env.HTTPS_PROXY = proxy
-    env.HTTP_PROXY = proxy
-    env.NODE_USE_ENV_PROXY = '1'
-    env.NO_PROXY = '127.0.0.1,localhost'
-  } else {
-    delete env.HTTPS_PROXY
-    delete env.HTTP_PROXY
-    delete env.NODE_USE_ENV_PROXY
-  }
-  const launch = () => {
-    try {
-      const child = spawn(process.execPath, process.argv.slice(1), { env, detached: true, stdio: 'ignore' })
-      child.unref()
-      logInfo('boot', '已拉起新进程 pid=' + child.pid + '（代理：' + (proxy || '直连') + '）')
-    } catch (e) {
-      logError('boot', '重启进程失败：' + String(e?.message ?? e))
+/** 请求监护进程用新配置重启自己。 */
+const RESTART_CODE = 75
+
+/**
+ * 监护进程：负责拉起真正的服务进程，并在配置变更时重启它。
+ *
+ * 为什么要多一层：Node 的 NODE_USE_ENV_PROXY 只在**进程启动时**读取，
+ * 改代理必须换进程。但如果直接 spawn 一个脱离的子进程再退出，
+ * 用户那边 `npm start` 的终端会直接结束、日志也断了。
+ * 所以父进程留前台监护：子进程输出直连终端，重启时只是换个子进程。
+ */
+async function supervise() {
+  for (;;) {
+    const proxy = String(loadConfig().proxy ?? '').trim()
+    const env = { ...process.env, CUKO_SUPERVISOR: '1', CUKO_PROXY_ACTIVE: proxy }
+    // 只有第一次启动才自动开浏览器；代理变更导致的重启不要重复弹窗
+    if (!firstRun) env.CUKO_SKIP_OPEN = '1'
+    firstRun = false
+    if (proxy) {
+      env.HTTPS_PROXY = proxy
+      env.HTTP_PROXY = proxy
+      env.NODE_USE_ENV_PROXY = '1'
+      env.NO_PROXY = '127.0.0.1,localhost'
+    } else {
+      delete env.HTTPS_PROXY
+      delete env.HTTP_PROXY
+      delete env.NODE_USE_ENV_PROXY
     }
-    setTimeout(() => process.exit(0), 400)
+    if (proxy) console.log('[capy] 出站代理：' + proxy)
+    const child = spawn(process.execPath, process.argv.slice(1), { env, stdio: 'inherit' })
+    const forward = () => { try { child.kill() } catch {} }
+    process.once('SIGINT', forward)
+    process.once('SIGTERM', forward)
+    const code = await new Promise((resolve) => {
+      child.on('exit', (c, sig) => resolve(c ?? (sig ? 1 : 0)))
+      child.on('error', () => resolve(1))
+    })
+    process.removeListener('SIGINT', forward)
+    process.removeListener('SIGTERM', forward)
+    if (code !== RESTART_CODE) process.exit(code)
+    console.log('[capy] 配置变更，正在用新配置重启服务…')
   }
-  // 先把监听关掉，保证新进程能拿到同一个端口
-  try { if (typeof server !== 'undefined' && server.close) server.close(() => launch()) } catch { launch() }
-  setTimeout(launch, 800)
 }
 
 function readSystemProxy() {
@@ -949,9 +966,9 @@ async function boot() {
   const wantProxy = String(cfg.proxy ?? '').trim()
   const appliedProxy = process.env.CUKO_PROXY_ACTIVE ?? ''
   if (wantProxy !== appliedProxy) {
-    logInfo('boot', '代理从「' + (appliedProxy || '直连') + '」变为「' + (wantProxy || '直连') + '」，重启进程生效')
-    restartWithProxyEnv(wantProxy)
-    return
+    // 交给监护进程用新的环境变量重启（它才是唯一能改 env 的地方）
+    logInfo('boot', '代理从「' + (appliedProxy || '直连') + '」变为「' + (wantProxy || '直连') + '」，请求重启')
+    process.exit(RESTART_CODE)
   }
 
   // 允许用环境变量临时指定端口：CI 冒烟测试、多实例调试都靠它
@@ -991,7 +1008,7 @@ async function boot() {
   console.log('[capy] Cuko Provider 运行在 http://127.0.0.1:' + actualPort)
   console.log('[capy] 管理页: ' + pageUrl)
   console.log('[capy] 模型: ' + cfg.models.filter((m) => m.enabled !== false).map((m) => m.id).join(', '))
-  if (process.env.CAPY_NO_OPEN !== '1') setTimeout(() => { void openBrowser(pageUrl) }, 300)
+  if (process.env.CAPY_NO_OPEN !== '1' && process.env.CUKO_SKIP_OPEN !== '1') setTimeout(() => { void openBrowser(pageUrl) }, 300)
 
   // 后台拿身份：页面已经开了，拉到之后再更新界面/起设备隧道
   void (async () => {
@@ -1013,9 +1030,17 @@ process.on('unhandledRejection', (e) => {
   logError('boot', '未处理 Promise 拒绝：' + String(e?.message ?? e))
 })
 
-boot().catch((e) => {
-  logError('boot', '启动失败：' + String(e?.message ?? e))
-  console.error('[capy] 启动失败：' + String(e?.message ?? e))
-  process.exit(1)
-})
-
+if (process.env.CUKO_SUPERVISOR === '1') {
+  // 被监护的服务进程
+  boot().catch((e) => {
+    logError('boot', '启动失败：' + String(e?.message ?? e))
+    console.error('[capy] 启动失败：' + String(e?.message ?? e))
+    process.exit(1)
+  })
+} else {
+  // 前台监护进程：拉起服务、必要时用新配置重启
+  supervise().catch((e) => {
+    console.error('[capy] 监护进程异常：' + String(e?.message ?? e))
+    process.exit(1)
+  })
+}
