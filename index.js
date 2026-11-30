@@ -786,6 +786,7 @@ const RESTART_CODE = 75
  * 所以父进程留前台监护：子进程输出直连终端，重启时只是换个子进程。
  */
 async function supervise() {
+  let firstRun = true
   for (;;) {
     const proxy = String(loadConfig().proxy ?? '').trim()
     const env = { ...process.env, CUKO_SUPERVISOR: '1', CUKO_PROXY_ACTIVE: proxy }
