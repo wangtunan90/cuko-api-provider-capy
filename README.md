@@ -1,5 +1,7 @@
 # cuko-provider-capy
 
+本项目 需要配合cuckoo code 使用 , cuckoo code 仓库地址 : https://github.com/wangyongpeng90/cuckoo-code
+
 把 [Capy](https://capy.ai) 的云端 agent 接成 **Cuko API** 的本地 Provider。
 
 **不需要启动 Capy 桌面客户端。** 模型在 Capy 云端跑，本地只做协议转接。
