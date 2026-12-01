@@ -26,7 +26,6 @@ import sea from 'node:sea'
 import { loadConfig, saveConfig, ROOT, DATA_DIR } from './src/config.js'
 import { resolveModelCaps, fallbackCaps } from './src/catalog.js'
 import { getSession, setSession, seenRequest, markRequest, forgetRequest } from './src/store.js'
-import { runTurn } from './src/turn.js'
 import { runTurnRealtime } from './src/realtime.js'
 import { capyExePath, isCapyInstalled, launchCapy, localCredentialInfo } from './src/account.js'
 import { readDevice, enrollDevice, startTunnel, writeDevice } from './src/device.js'
@@ -275,16 +274,6 @@ async function bootstrapTemplate() {
  * 注意 workspace 必须是 `{kind:'worktree'}` 且不带 root，带 root 会被判成
  * 「该设备没有这个 Capy worktree」。
  */
-/** 读一个会话当前的事件 id 集合，用作「只要这条消息之后的事件」的基线。 */
-async function readEventIds(jamId) {
-  try {
-    const page = await client().readEvents(jamId, { limit: 200 })
-    return (page.items ?? []).map((e) => e.id)
-  } catch {
-    return []
-  }
-}
-
 async function newJam(modelId, firstMessage) {
   const { ulid } = await import('./src/capy/client.js')
   if (runtime.deviceId) {
@@ -300,8 +289,7 @@ async function newJam(modelId, firstMessage) {
           device: { deviceId: runtime.deviceId, workspace: { kind: 'worktree' } },
         },
       })
-      const jamIdNew = created.id
-      return { jamId: jamIdNew, baselineIds: await readEventIds(jamIdNew) }
+      return created.id
     } catch (e) {
       const offline = String(e?.message ?? '').includes('offline')
       if (!offline || !runtime.templateJamId) throw e
@@ -312,8 +300,7 @@ async function newJam(modelId, firstMessage) {
   const created = await client().request('POST', '/orgs/' + runtime.orgId + '/jams/' + runtime.templateJamId + '/side-threads', {
     body: { requestId: crypto.randomUUID() },
   })
-  const jamIdNew = created.id
-  return { jamId: jamIdNew, baselineIds: await readEventIds(jamIdNew) }
+  return created.id
 }
 
 async function handleResponses(req, res) {
@@ -351,17 +338,13 @@ async function handleResponses(req, res) {
 
   let providerSessionId = payload.providerSessionId ?? getSession(cuckSessionId)?.providerSessionId
   let jamId
-  let baselineIds = []
   /** 建会话时已经把首条消息带进去了，就不需要再发一次，否则会被当成第二轮。 */
   let messageSentOnCreate = false
   try {
     if (providerSessionId && !isCompress) {
       jamId = providerSessionId
-      baselineIds = await readEventIds(jamId)
     } else {
-      const made = await newJam(modelCfg.id, text)
-      jamId = made.jamId
-      baselineIds = made.baselineIds
+      jamId = await newJam(modelCfg.id, text)
       messageSentOnCreate = true
     }
     providerSessionId = jamId
@@ -413,10 +396,6 @@ async function handleResponses(req, res) {
       { token: await currentToken(), orgId: runtime.orgId, jamId, send, text },
       { timeoutMs: cfg.turnTimeoutMs, signal: abort.signal, stallMs },
     )
-    const startPolling = () => runTurn(client(), jamId, text, {
-      pollIntervalMs: cfg.pollIntervalMs, timeoutMs: cfg.turnTimeoutMs, signal: abort.signal, send, baselineIds,
-    })
-
     /**
      * 发送正文增量。
      *
@@ -466,53 +445,23 @@ async function handleResponses(req, res) {
     }
 
 
-    // 新会话的消息在建会话时就发出去了，这里先抢 WS 拿增量；拿不到再退回轮询。
-    let emittedChars = 0
-    // 首轮：8 秒内一个字都没有就回退轮询；续接给足 45 秒（模型可能思考久）
+    // 新会话的消息在建会话时就发出去了，这里先抢 WS 拿增量。
+    // 轮询兜底已移除：/events 只有 ?limit、没有游标，任何「回读已提交事件」的做法
+    // 都可能把历史当成新回复重放（客户端会再次执行正文里的 cuckoo 块），风险大于收益。
     const first = await consume(await startRealtime(messageSentOnCreate ? 8000 : 45_000), 0)
     if (first.ok) return
-    if (first.code === 'stalled' && !messageSentOnCreate) {
-      logError('turn', '判定卡死 jam=' + jamId.slice(0, 18) + ' ' + first.error)
-      logWarn('turn', '判定卡死，改用只读轮询兜底 jam=' + jamId.slice(0, 18))
-      return
-    }
     if (first.emitted) { logWarn('turn', '已吐字但流异常结束 jam=' + jamId.slice(0, 18) + ' 原因=' + JSON.stringify({ code: first.code ?? null, error: first.error ?? null })); write('done', { finishReason: 'stop', truncated: true, usage: undefined }); return }
-
-    // 续接时消息已经由 send 发出去，不能再用带 send 的轮询（会重复发一条）。
-    // 但可以「只读轮询」：把 send 换成空函数，只把已经提交的回复捞回来。
-    if (!messageSentOnCreate) {
-      logWarn('turn', 'WS 未出字，改用只读轮询兜底 jam=' + jamId.slice(0, 18) + ' 原因=' + JSON.stringify({ code: first.code ?? null, empty: first.empty ?? false, error: first.error ?? null }))
-      const readOnly = await consume(runTurn(client(), jamId, text, {
-        pollIntervalMs: 600, timeoutMs: 60_000, signal: abort.signal, send: async () => {}, baselineIds,
-      }), 0)
-      if (readOnly.ok) return
-      if (readOnly.emitted) { logWarn('turn', '只读兜底吐字不完整 jam=' + jamId.slice(0, 18)); write('done', { finishReason: 'stop', truncated: true, usage: undefined }); return }
-      // 把真正的原因带给调用方：之前丢了 readOnly.error，用户只能看到一句笼统提示。
-      const devNote = tunnelStatus === 'ready' ? '设备在线' : '设备状态 ' + tunnelStatus
-      const reason = readOnly.error
-        ? 'Capy 拒绝了这次续接：' + String(readOnly.error).slice(0, 140)
-        : readOnly.empty
-          ? 'Capy 这一轮没有产生任何回复（' + devNote + '）'
-          : first.error ?? ('实时通道与轮询都没有拿到内容（' + devNote + '）')
-      logError('turn', '续接失败 jam=' + jamId.slice(0, 18)
-        + ' device=' + tunnelStatus
-        + ' ws=' + JSON.stringify({ code: first.code ?? null, empty: first.empty ?? false, error: first.error ?? null })
-        + ' poll=' + JSON.stringify({ error: readOnly.error ?? null, empty: readOnly.empty ?? false })
-        + ' → ' + reason)
-      write('error', { code: 'provider_unavailable', message: reason })
+    if (first.code === 'stalled') {
+      logError('turn', '判定卡死 jam=' + jamId.slice(0, 18) + ' ' + first.error)
+      write('error', { code: 'request_timeout', message: first.error })
       return
     }
-
-    logWarn('turn', '回退轮询 jam=' + jamId.slice(0, 18) + ' 原因=' + JSON.stringify({ code: first.code ?? null, error: first.error ?? null, idle: first.idle ?? false, empty: first.empty ?? false }))
-    const polled = await consume(startPolling(), 0)
-    if (polled.ok) return
-    if (polled.empty) {
-      logError('turn', '本轮无产出 jam=' + jamId.slice(0, 18) + ' usage=' + JSON.stringify(polled.usage ?? null))
-      write('error', { code: 'provider_unavailable', message: 'Capy 本轮没有返回任何内容（设备状态 ' + tunnelStatus + '，可能是设备掉线或模型拒绝），请重试' })
-      return
-    }
-    if (polled.error) { write('error', { code: 'provider_unavailable', message: polled.error }); return }
-    logWarn('turn', '轮询兜底已吐字但未正常收尾 jam=' + jamId.slice(0, 18)); write('done', { finishReason: 'stop', truncated: true, usage: undefined })
+    const devNote = tunnelStatus === 'ready' ? '设备在线' : '设备状态 ' + tunnelStatus
+    const reason = first.error
+      ? 'Capy 实时通道没有返回内容：' + String(first.error).slice(0, 140)
+      : 'Capy 这一轮没有产生任何回复（' + devNote + '），请重试'
+    logError('turn', '实时通道失败且无兜底 jam=' + jamId.slice(0, 18) + ' ws=' + JSON.stringify({ code: first.code ?? null, empty: first.empty ?? false, error: first.error ?? null }) + ' → ' + reason)
+    write('error', { code: 'provider_unavailable', message: reason })
   } catch (e) {
     if (!abort.signal.aborted && !res.writableEnded) write('error', { code: 'internal_error', message: String(e?.message ?? e) })
   } finally {
