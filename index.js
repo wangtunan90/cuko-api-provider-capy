@@ -473,7 +473,19 @@ async function handleResponses(req, res) {
       }), 0)
       if (readOnly.ok) return
       if (readOnly.emitted) { logWarn('turn', '只读兜底吐字不完整 jam=' + jamId.slice(0, 18)); write('done', { finishReason: 'stop', truncated: true, usage: EMPTY_USAGE }); return }
-      write('error', { code: 'provider_unavailable', message: first.error ?? 'realtime 通道未产出内容（只读兜底也没捞到）' })
+      // 把真正的原因带给调用方：之前丢了 readOnly.error，用户只能看到一句笼统提示。
+      const devNote = tunnelStatus === 'ready' ? '设备在线' : '设备状态 ' + tunnelStatus
+      const reason = readOnly.error
+        ? 'Capy 拒绝了这次续接：' + String(readOnly.error).slice(0, 140)
+        : readOnly.empty
+          ? 'Capy 这一轮没有产生任何回复（' + devNote + '）'
+          : first.error ?? ('实时通道与轮询都没有拿到内容（' + devNote + '）')
+      logError('turn', '续接失败 jam=' + jamId.slice(0, 18)
+        + ' device=' + tunnelStatus
+        + ' ws=' + JSON.stringify({ code: first.code ?? null, empty: first.empty ?? false, error: first.error ?? null })
+        + ' poll=' + JSON.stringify({ error: readOnly.error ?? null, empty: readOnly.empty ?? false })
+        + ' → ' + reason)
+      write('error', { code: 'provider_unavailable', message: reason })
       return
     }
 
@@ -482,7 +494,7 @@ async function handleResponses(req, res) {
     if (polled.ok) return
     if (polled.empty) {
       logError('turn', '本轮无产出 jam=' + jamId.slice(0, 18) + ' usage=' + JSON.stringify(polled.usage ?? null))
-      write('error', { code: 'provider_unavailable', message: 'Capy 本轮没有返回任何内容（可能是设备掉线或模型拒绝），请重试' })
+      write('error', { code: 'provider_unavailable', message: 'Capy 本轮没有返回任何内容（设备状态 ' + tunnelStatus + '，可能是设备掉线或模型拒绝），请重试' })
       return
     }
     if (polled.error) { write('error', { code: 'provider_unavailable', message: polled.error }); return }
@@ -554,6 +566,7 @@ const server = http.createServer(async (req, res) => {
         models: modelRows(),
         invokeNotice: cfg.invokeNotice,
         onboarded: cfg.onboarded === true,
+        proxy: cfg.proxy ?? '',
       })
     }
     if (req.method === 'GET' && url.pathname === '/api/account') {
@@ -610,14 +623,29 @@ const server = http.createServer(async (req, res) => {
       try { return sendJson(res, 200, await bootstrapTemplate()) }
       catch (e) { return sendJson(res, 400, { code: 'invalid_request', message: String(e.message) }) }
     }
+    if (req.method === 'GET' && url.pathname === '/api/system-proxy') {
+      const proxy = readSystemProxy()
+      return sendJson(res, 200, { platform: process.platform, proxy })
+    }
+    if (req.method === 'GET' && url.pathname === '/api/network') {
+      const info = await egressInfo(url.searchParams.get('force') === '1')
+      return sendJson(res, 200, info)
+    }
     if (req.method === 'PUT' && url.pathname === '/api/config') {
       const body = await readBody(req)
       const patch = {}
       if (typeof body.invokeNotice === 'string' && body.invokeNotice.trim().length > 0) patch.invokeNotice = body.invokeNotice.trim()
       if (typeof body.onboarded === 'boolean') patch.onboarded = body.onboarded
+      if (typeof body.proxy === 'string') patch.proxy = body.proxy.trim()
       if (Object.keys(patch).length === 0) return sendJson(res, 400, { code: 'invalid_request', message: '没有可更新的字段' })
+      const proxyBefore = cfg.proxy ?? ''
       cfg = saveConfig(patch)
       logInfo('admin', '更新配置 ' + JSON.stringify(patch).slice(0, 200))
+      // 代理变了就地重启（用户不用手动关开程序）；必须在 return 之前调度
+      if (typeof patch.proxy === 'string' && patch.proxy !== proxyBefore) {
+        logInfo('admin', '代理变更，准备重启进程：' + (patch.proxy || '直连'))
+        setTimeout(() => process.exit(RESTART_CODE), 400)
+      }
       return sendJson(res, 200, { ok: true, invokeNotice: cfg.invokeNotice })
     }
     if (req.method === 'PUT' && url.pathname === '/api/models') {
@@ -725,6 +753,119 @@ function openBrowser(url) {
   })
 }
 
+/**
+ * 查本机出口 IP 与归属地，供管理页「网络出口」卡片使用。
+ *
+ * 为什么要它：程序用 Node 的 fetch 访问 api.capy.ai，**默认不走系统代理**；
+ * 而浏览器走系统代理。用户装的是系统代理模式 VPN 时，两者出口地区会不一样，
+ * 表现就是「浏览器能登录、程序侧却不可用」。这里把真实出口暴露出来便于比对。
+ */
+let egressCache = { at: 0, data: null }
+/**
+ * 读取 Windows 的「系统代理」设置。
+ *
+ * 用户往往不知道 VPN 监听在哪个端口（Clash 7890 与 7897 都常见），
+ * 这里直接把系统里配好的那一份读出来，省得他们猜。
+ */
+/**
+ * 带着代理环境变量重启自己。
+ *
+ * Node 的 NODE_USE_ENV_PROXY 只在启动时读取，所以改代理必须换进程。
+ * 用 detached + stdio ignore：老进程退出后新进程继续跑，不依赖终端。
+ * 端口会先释放再启动，避免抢占导致端口号漂移。
+ */
+/** 请求监护进程用新配置重启自己。 */
+const RESTART_CODE = 75
+
+/**
+ * 监护进程：负责拉起真正的服务进程，并在配置变更时重启它。
+ *
+ * 为什么要多一层：Node 的 NODE_USE_ENV_PROXY 只在**进程启动时**读取，
+ * 改代理必须换进程。但如果直接 spawn 一个脱离的子进程再退出，
+ * 用户那边 `npm start` 的终端会直接结束、日志也断了。
+ * 所以父进程留前台监护：子进程输出直连终端，重启时只是换个子进程。
+ */
+async function supervise() {
+  let firstRun = true
+  for (;;) {
+    const proxy = String(loadConfig().proxy ?? '').trim()
+    const env = { ...process.env, CUKO_SUPERVISOR: '1', CUKO_PROXY_ACTIVE: proxy }
+    // 只有第一次启动才自动开浏览器；代理变更导致的重启不要重复弹窗
+    if (!firstRun) env.CUKO_SKIP_OPEN = '1'
+    firstRun = false
+    if (proxy) {
+      env.HTTPS_PROXY = proxy
+      env.HTTP_PROXY = proxy
+      env.NODE_USE_ENV_PROXY = '1'
+      env.NO_PROXY = '127.0.0.1,localhost'
+    } else {
+      delete env.HTTPS_PROXY
+      delete env.HTTP_PROXY
+      delete env.NODE_USE_ENV_PROXY
+    }
+    if (proxy) console.log('[capy] 出站代理：' + proxy)
+    const child = spawn(process.execPath, process.argv.slice(1), { env, stdio: 'inherit' })
+    const forward = () => { try { child.kill() } catch {} }
+    process.once('SIGINT', forward)
+    process.once('SIGTERM', forward)
+    const code = await new Promise((resolve) => {
+      child.on('exit', (c, sig) => resolve(c ?? (sig ? 1 : 0)))
+      child.on('error', () => resolve(1))
+    })
+    process.removeListener('SIGINT', forward)
+    process.removeListener('SIGTERM', forward)
+    if (code !== RESTART_CODE) process.exit(code)
+    console.log('[capy] 配置变更，正在用新配置重启服务…')
+  }
+}
+
+function readSystemProxy() {
+  if (process.platform !== 'win32') return null
+  try {
+    const key = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'
+    const out = execFileSync('reg', ['query', key, '/v', 'ProxyServer'], { encoding: 'utf8', windowsHide: true, timeout: 5000 })
+    const m = /REG_SZ\s+(\S+)/.exec(out)
+    if (!m) return null
+    const raw = m[1].trim()
+    // 可能是 127.0.0.1:7897，也可能是 http=host:port;https=host:port
+    const part = /https?=([^;]+)/.exec(raw)?.[1] ?? raw.split(';')[0]
+    const hostPort = part.replace(/^[a-z]+=/, '').trim()
+    if (hostPort.length === 0) return null
+    return hostPort.includes('://') ? hostPort : 'http://' + hostPort
+  } catch { return null }
+}
+
+async function egressInfo(force = false) {
+  if (!force && Date.now() - egressCache.at < 30_000 && egressCache.data !== null) return egressCache.data
+  const out = {
+    ip: null, country: null, region: null, city: null, org: null,
+    proxies: {
+      HTTPS_PROXY: process.env.HTTPS_PROXY ?? process.env.https_proxy ?? null,
+      HTTP_PROXY: process.env.HTTP_PROXY ?? process.env.http_proxy ?? null,
+      NODE_USE_ENV_PROXY: process.env.NODE_USE_ENV_PROXY ?? null,
+    },
+    error: null,
+    checkedAt: new Date().toISOString(),
+  }
+  try {
+    const res = await fetch('https://www.cloudflare.com/cdn-cgi/trace', { signal: AbortSignal.timeout(6000) })
+    const text = await res.text()
+    out.ip = /ip=([0-9a-f.:]+)/i.exec(text)?.[1] ?? null
+    out.country = /loc=(\w+)/i.exec(text)?.[1] ?? null
+  } catch (e) { out.error = String(e?.message ?? e).slice(0, 100) }
+  try {
+    const res = await fetch('https://ipinfo.io/json', { signal: AbortSignal.timeout(6000) })
+    const j = await res.json()
+    out.city = j.city ?? null
+    out.region = j.region ?? null
+    out.org = j.org ?? null
+    out.ip = out.ip ?? j.ip ?? null
+    out.country = out.country ?? j.country ?? null
+  } catch {}
+  egressCache = { at: Date.now(), data: out }
+  return out
+}
+
 /** 解析身份：组织、设备、模型目录。登录前后都会调用。 */
 async function refreshIdentity(first = false) {
   try {
@@ -821,6 +962,16 @@ async function detectExistingInstance() {
 }
 
 async function boot() {
+  // Node 的 NODE_USE_ENV_PROXY 只在**进程启动时**读取，运行时改 process.env 无效
+  // （实测：运行时设置后 fetch 仍走直连）。所以代理变了就把自己重启成新进程。
+  const wantProxy = String(cfg.proxy ?? '').trim()
+  const appliedProxy = process.env.CUKO_PROXY_ACTIVE ?? ''
+  if (wantProxy !== appliedProxy) {
+    // 交给监护进程用新的环境变量重启（它才是唯一能改 env 的地方）
+    logInfo('boot', '代理从「' + (appliedProxy || '直连') + '」变为「' + (wantProxy || '直连') + '」，请求重启')
+    process.exit(RESTART_CODE)
+  }
+
   // 允许用环境变量临时指定端口：CI 冒烟测试、多实例调试都靠它
   const envPort = Number(process.env.CUKO_PORT ?? process.env.CUKO_HTTP_PORT ?? NaN)
   if (Number.isInteger(envPort) && envPort > 0) cfg.port = envPort
@@ -858,7 +1009,7 @@ async function boot() {
   console.log('[capy] Cuko Provider 运行在 http://127.0.0.1:' + actualPort)
   console.log('[capy] 管理页: ' + pageUrl)
   console.log('[capy] 模型: ' + cfg.models.filter((m) => m.enabled !== false).map((m) => m.id).join(', '))
-  if (process.env.CAPY_NO_OPEN !== '1') setTimeout(() => { void openBrowser(pageUrl) }, 300)
+  if (process.env.CAPY_NO_OPEN !== '1' && process.env.CUKO_SKIP_OPEN !== '1') setTimeout(() => { void openBrowser(pageUrl) }, 300)
 
   // 后台拿身份：页面已经开了，拉到之后再更新界面/起设备隧道
   void (async () => {
@@ -880,9 +1031,17 @@ process.on('unhandledRejection', (e) => {
   logError('boot', '未处理 Promise 拒绝：' + String(e?.message ?? e))
 })
 
-boot().catch((e) => {
-  logError('boot', '启动失败：' + String(e?.message ?? e))
-  console.error('[capy] 启动失败：' + String(e?.message ?? e))
-  process.exit(1)
-})
-
+if (process.env.CUKO_SUPERVISOR === '1') {
+  // 被监护的服务进程
+  boot().catch((e) => {
+    logError('boot', '启动失败：' + String(e?.message ?? e))
+    console.error('[capy] 启动失败：' + String(e?.message ?? e))
+    process.exit(1)
+  })
+} else {
+  // 前台监护进程：拉起服务、必要时用新配置重启
+  supervise().catch((e) => {
+    console.error('[capy] 监护进程异常：' + String(e?.message ?? e))
+    process.exit(1)
+  })
+}
