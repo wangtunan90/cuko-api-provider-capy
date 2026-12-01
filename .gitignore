@@ -9,3 +9,4 @@ _wb/
 
 dist/
 build/
+*.bak-*
