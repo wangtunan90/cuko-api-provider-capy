@@ -41,8 +41,6 @@ export function setSession(cuckSessionId, value) {
 
 export function forgetRequest(requestId) { const c = read(); if (!Object.hasOwn(c.requests, requestId)) { return }; delete c.requests[requestId]; flush() }
 
-export function forgetRequest(requestId) { const c = read(); if (!Object.hasOwn(c.requests, requestId)) { return }; delete c.requests[requestId]; flush() }
-
 export function seenRequest(requestId) {
   return Object.hasOwn(read().requests, requestId)
 }
