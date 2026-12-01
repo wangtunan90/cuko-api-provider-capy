@@ -37,11 +37,12 @@ export async function* runTurn(client, jamId, text, opts = {}) {
     signal,
     send,
     fromScratch = false,
+    baselineIds = null,
   } = opts
 
   const page0 = (await client.readEvents(jamId, { limit: 200 })).items ?? []
   // fromScratch：消息在建会话时就已发出，要连同已经产生的事件一起读，不能只等新事件
-  const seen = new Set(fromScratch ? [] : page0.map((e) => e.id))
+  const seen = new Set(baselineIds ?? (fromScratch ? [] : page0.map((e) => e.id)))
   await (send ?? ((j, t) => client.sendMessage(j, t)))(jamId, text)
 
   const startedAt = Date.now()

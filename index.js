@@ -275,6 +275,16 @@ async function bootstrapTemplate() {
  * 注意 workspace 必须是 `{kind:'worktree'}` 且不带 root，带 root 会被判成
  * 「该设备没有这个 Capy worktree」。
  */
+/** 读一个会话当前的事件 id 集合，用作「只要这条消息之后的事件」的基线。 */
+async function readEventIds(jamId) {
+  try {
+    const page = await client().readEvents(jamId, { limit: 200 })
+    return (page.items ?? []).map((e) => e.id)
+  } catch {
+    return []
+  }
+}
+
 async function newJam(modelId, firstMessage) {
   const { ulid } = await import('./src/capy/client.js')
   if (runtime.deviceId) {
@@ -290,7 +300,8 @@ async function newJam(modelId, firstMessage) {
           device: { deviceId: runtime.deviceId, workspace: { kind: 'worktree' } },
         },
       })
-      return created.id
+      const jamIdNew = created.id
+      return { jamId: jamIdNew, baselineIds: await readEventIds(jamIdNew) }
     } catch (e) {
       const offline = String(e?.message ?? '').includes('offline')
       if (!offline || !runtime.templateJamId) throw e
@@ -301,7 +312,8 @@ async function newJam(modelId, firstMessage) {
   const created = await client().request('POST', '/orgs/' + runtime.orgId + '/jams/' + runtime.templateJamId + '/side-threads', {
     body: { requestId: crypto.randomUUID() },
   })
-  return created.id
+  const jamIdNew = created.id
+  return { jamId: jamIdNew, baselineIds: await readEventIds(jamIdNew) }
 }
 
 async function handleResponses(req, res) {
@@ -339,13 +351,17 @@ async function handleResponses(req, res) {
 
   let providerSessionId = payload.providerSessionId ?? getSession(cuckSessionId)?.providerSessionId
   let jamId
+  let baselineIds = []
   /** 建会话时已经把首条消息带进去了，就不需要再发一次，否则会被当成第二轮。 */
   let messageSentOnCreate = false
   try {
     if (providerSessionId && !isCompress) {
       jamId = providerSessionId
+      baselineIds = await readEventIds(jamId)
     } else {
-      jamId = await newJam(modelCfg.id, text)
+      const made = await newJam(modelCfg.id, text)
+      jamId = made.jamId
+      baselineIds = made.baselineIds
       messageSentOnCreate = true
     }
     providerSessionId = jamId
@@ -377,12 +393,11 @@ async function handleResponses(req, res) {
 
   let firstFrame = true
   const emit = ({ output, think, force = false } = {}) => {
-    const data = { cuckSessionId }
-    // 只在第一帧带会话句柄：客户端本来就会记住，每帧重复只是浪费带宽
-    if (firstFrame) { data.providerSessionId = providerSessionId; firstFrame = false }
+    const data = {}
     if (output !== undefined && output.length > 0) data.output = output
     if (think !== undefined && think.length > 0) data.think = think
     if (!force && data.output === undefined && data.think === undefined) return
+    if (firstFrame) { data.cuckSessionId = cuckSessionId; data.providerSessionId = providerSessionId; firstFrame = false }
     write('message', data)
   }
   // Cuckoo 客户端已支持在后续帧更新 providerSessionId，
@@ -399,7 +414,7 @@ async function handleResponses(req, res) {
       { timeoutMs: cfg.turnTimeoutMs, signal: abort.signal, stallMs },
     )
     const startPolling = () => runTurn(client(), jamId, text, {
-      pollIntervalMs: cfg.pollIntervalMs, timeoutMs: cfg.turnTimeoutMs, signal: abort.signal, send, fromScratch: true,
+      pollIntervalMs: cfg.pollIntervalMs, timeoutMs: cfg.turnTimeoutMs, signal: abort.signal, send, baselineIds,
     })
 
     /**
@@ -458,7 +473,7 @@ async function handleResponses(req, res) {
     if (first.ok) return
     if (first.code === 'stalled' && !messageSentOnCreate) {
       logError('turn', '判定卡死 jam=' + jamId.slice(0, 18) + ' ' + first.error)
-      write('error', { code: 'request_timeout', message: first.error })
+      logWarn('turn', '判定卡死，改用只读轮询兜底 jam=' + jamId.slice(0, 18))
       return
     }
     if (first.emitted) { logWarn('turn', '已吐字但流异常结束 jam=' + jamId.slice(0, 18) + ' 原因=' + JSON.stringify({ code: first.code ?? null, error: first.error ?? null })); write('done', { finishReason: 'stop', truncated: true, usage: undefined }); return }
@@ -468,7 +483,7 @@ async function handleResponses(req, res) {
     if (!messageSentOnCreate) {
       logWarn('turn', 'WS 未出字，改用只读轮询兜底 jam=' + jamId.slice(0, 18) + ' 原因=' + JSON.stringify({ code: first.code ?? null, empty: first.empty ?? false, error: first.error ?? null }))
       const readOnly = await consume(runTurn(client(), jamId, text, {
-        pollIntervalMs: 600, timeoutMs: 60_000, signal: abort.signal, send: async () => {}, fromScratch: true,
+        pollIntervalMs: 600, timeoutMs: 60_000, signal: abort.signal, send: async () => {}, baselineIds,
       }), 0)
       if (readOnly.ok) return
       if (readOnly.emitted) { logWarn('turn', '只读兜底吐字不完整 jam=' + jamId.slice(0, 18)); write('done', { finishReason: 'stop', truncated: true, usage: undefined }); return }
@@ -1044,4 +1059,5 @@ if (process.env.CUKO_SUPERVISOR === '1') {
     process.exit(1)
   })
 }
+
 

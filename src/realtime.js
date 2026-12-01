@@ -136,6 +136,7 @@ export async function* runTurnRealtime(deps, opts = {}) {
     }
   }
   if (ws === null) {
+    try { await send(jamId, text) } catch {}
     yield { type: 'error', code: 'ws_connect_failed', message: lastErr?.message ?? 'WS 连接失败' }
     return
   }
