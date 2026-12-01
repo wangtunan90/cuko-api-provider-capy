@@ -441,7 +441,7 @@ async function handleResponses(req, res) {
           logInfo('turn', '完成 jam=' + jamId.slice(0, 18) + ' 正文=' + chars + '字 耗时=' + (Date.now() - t0) + 'ms')
           // output_tokens=0 且一个字都没吐，说明这轮实际上没产出，不能当成功收尾
           if (!emitted) return { ok: false, emitted: false, empty: true, usage: chunk.usage }
-          write('done', { finishReason: 'stop', usage: chunk.usage ?? undefined })
+          write('done', { finishReason: 'stop', usage: chunk.usage })
           return { ok: true, emitted }
         }
         else if (chunk.type === 'error') return { ok: false, emitted, error: chunk.message, code: chunk.code }
@@ -450,6 +450,7 @@ async function handleResponses(req, res) {
       return { ok: false, emitted }
     }
 
+    const EMPTY_USAGE = { input_tokens: 0, output_tokens: 0, total_tokens: 0 }
 
     // 新会话的消息在建会话时就发出去了，这里先抢 WS 拿增量；拿不到再退回轮询。
     let emittedChars = 0
@@ -461,7 +462,7 @@ async function handleResponses(req, res) {
       write('error', { code: 'request_timeout', message: first.error })
       return
     }
-    if (first.emitted) { logWarn('turn', '已吐字但流异常结束 jam=' + jamId.slice(0, 18) + ' 原因=' + JSON.stringify({ code: first.code ?? null, error: first.error ?? null })); write('done', { finishReason: 'stop', truncated: true, usage: undefined }); return }
+    if (first.emitted) { logWarn('turn', '已吐字但流异常结束 jam=' + jamId.slice(0, 18) + ' 原因=' + JSON.stringify({ code: first.code ?? null, error: first.error ?? null })); write('done', { finishReason: 'stop', truncated: true, usage: EMPTY_USAGE }); return }
 
     // 续接时消息已经由 send 发出去，不能再用带 send 的轮询（会重复发一条）。
     // 但可以「只读轮询」：把 send 换成空函数，只把已经提交的回复捞回来。
@@ -471,7 +472,7 @@ async function handleResponses(req, res) {
         pollIntervalMs: 600, timeoutMs: 60_000, signal: abort.signal, send: async () => {}, fromScratch: true,
       }), 0)
       if (readOnly.ok) return
-      if (readOnly.emitted) { logWarn('turn', '只读兜底吐字不完整 jam=' + jamId.slice(0, 18)); write('done', { finishReason: 'stop', truncated: true, usage: undefined }); return }
+      if (readOnly.emitted) { logWarn('turn', '只读兜底吐字不完整 jam=' + jamId.slice(0, 18)); write('done', { finishReason: 'stop', truncated: true, usage: EMPTY_USAGE }); return }
       // 把真正的原因带给调用方：之前丢了 readOnly.error，用户只能看到一句笼统提示。
       const devNote = tunnelStatus === 'ready' ? '设备在线' : '设备状态 ' + tunnelStatus
       const reason = readOnly.error
@@ -497,7 +498,7 @@ async function handleResponses(req, res) {
       return
     }
     if (polled.error) { write('error', { code: 'provider_unavailable', message: polled.error }); return }
-    logWarn('turn', '轮询兜底已吐字但未正常收尾 jam=' + jamId.slice(0, 18)); write('done', { finishReason: 'stop', truncated: true, usage: undefined })
+    logWarn('turn', '轮询兜底已吐字但未正常收尾 jam=' + jamId.slice(0, 18)); write('done', { finishReason: 'stop', truncated: true, usage: EMPTY_USAGE })
   } catch (e) {
     if (!abort.signal.aborted && !res.writableEnded) write('error', { code: 'internal_error', message: String(e?.message ?? e) })
   } finally {
@@ -1044,4 +1045,3 @@ if (process.env.CUKO_SUPERVISOR === '1') {
     process.exit(1)
   })
 }
-
