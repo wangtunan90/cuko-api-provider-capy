@@ -3,7 +3,6 @@
  * 运行：npm test
  */
 import { extractReply, buildHeaders, ulid } from '../src/capy/client.js'
-import { estimateUsage } from '../src/turn.js'
 import { partialJsonText, mapUsage } from '../src/realtime.js'
 
 const tests = []
@@ -57,12 +56,6 @@ test('多段 message_user 会拼接', () => {
   assert.equal(r.text, '前半后半')
 })
 
-test('usage 估算：中文按字、英文按 4 字符', () => {
-  const u = estimateUsage('你好', 'abcdefgh')
-  assert.equal(u.input_tokens, 2)
-  assert.equal(u.output_tokens, 2)
-  assert.equal(u.total_tokens, 4)
-})
 
 test('请求头必须带 ads-models', () => {
   const h = buildHeaders('tok')
@@ -83,11 +76,11 @@ test('增量 JSON 能抽出未写完的 text', () => {
   assert.equal(partialJsonText('{"state":"final","text":'), '')
 })
 
-test('真实 usage 优先于估算', () => {
-  const u = mapUsage({ inputTokens: 100, outputTokens: 20, totalTokens: 120 }, 'x', 'y')
+test('只透传 Capy 的 usage，缺失返回 null', () => {
+  const u = mapUsage({ inputTokens: 100, outputTokens: 20, totalTokens: 120 })
   assert.equal(u.total_tokens, 120)
-  const e = mapUsage(null, '你好', 'hi')
-  assert(e.total_tokens > 0, '应回退估算')
+  assert.equal(mapUsage(null), null)
+  assert.equal(mapUsage({}), null)
 })
 
 let pass = 0
@@ -98,3 +91,4 @@ for (const t of tests) {
 }
 console.log('\n' + pass + '/' + tests.length + ' 通过')
 if (failures.length > 0) process.exit(1)
+

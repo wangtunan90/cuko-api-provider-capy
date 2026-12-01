@@ -17,6 +17,7 @@
  */
 
 import { info as logInfo } from './log.js'
+import { mapUsage } from './realtime.js'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const DELIVERED = 'Message delivered.'
@@ -46,6 +47,7 @@ export async function* runTurn(client, jamId, text, opts = {}) {
   const startedAt = Date.now()
   let lastEventAt = Date.now()
   let emitted = ''
+  let capyUsage = null
   let lastStopReason
   let round = 0
 
@@ -78,6 +80,7 @@ export async function* runTurn(client, jamId, text, opts = {}) {
       if (ev.kind !== 'assistant') continue
 
       lastStopReason = ev.payload?.stopReason
+      if (ev.payload?.usage) capyUsage = ev.payload.usage
       for (const block of ev.payload?.blocks ?? []) {
         if (block.type === 'thinking') {
           if (block.text) yield { type: 'think', text: block.text }
@@ -101,18 +104,18 @@ export async function* runTurn(client, jamId, text, opts = {}) {
     }
     if (delivered) {
       logInfo('turn', 'poll 完成 正文=' + emitted.length + '字 轮数=' + round + ' 耗时=' + (Date.now() - startedAt) + 'ms')
-      yield { type: 'done', usage: estimateUsage(text, emitted) }
+      yield { type: 'done', usage: mapUsage(capyUsage) }
       return
     }
     if (lastStopReason === 'end_turn' && emitted.length > 0 && Date.now() - lastEventAt >= idleMs) {
-      yield { type: 'done', usage: estimateUsage(text, emitted) }
+      yield { type: 'done', usage: mapUsage(capyUsage) }
       return
     }
     await sleep(pollIntervalMs, signal)
   }
 
   if (emitted.length > 0) {
-    yield { type: 'done', usage: estimateUsage(text, emitted) }
+    yield { type: 'done', usage: mapUsage(capyUsage) }
     return
   }
   yield { type: 'error', message: '本轮没有产生任何输出（Capy 侧可能未响应）' }
@@ -122,22 +125,4 @@ function sleep(ms, signal) {
   return signal ? delay(ms, undefined, { signal }) : delay(ms)
 }
 
-/**
- * Capy 没有现成的 token 计数字段，按字符数粗估。
- * Cuko 契约允许估算值，这里保持可追溯：中文按 1 字 ≈ 1 token，英文按 4 字符 ≈ 1 token。
- */
-export function estimateUsage(input, output) {
-  const count = (s) => {
-    const cjk = (s.match(/[\u4e00-\u9fff]/g) ?? []).length
-    const rest = s.length - cjk
-    return cjk + Math.ceil(rest / 4)
-  }
-  const inputTokens = count(input)
-  const outputTokens = count(output)
-  return {
-    input_tokens: inputTokens,
-    output_tokens: outputTokens,
-    total_tokens: inputTokens + outputTokens,
-  }
-}
 

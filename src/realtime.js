@@ -259,27 +259,21 @@ export async function* runTurnRealtime(deps, opts = {}) {
     try { ws.close() } catch {}
   }
 
-  yield { type: 'done', usage: mapUsage(usage, text, emitted) }
+  yield { type: 'done', usage: mapUsage(usage) }
 }
-
-/** 把 Capy 的 usage 映射成 Cuko 契约字段；缺失时回退到粗估。 */
-export function mapUsage(capyUsage, input, output) {
-  if (capyUsage && Number.isFinite(capyUsage.inputTokens)) {
-    return {
-      input_tokens: capyUsage.inputTokens ?? 0,
-      output_tokens: capyUsage.outputTokens ?? 0,
-      total_tokens: capyUsage.totalTokens ?? (capyUsage.inputTokens ?? 0) + (capyUsage.outputTokens ?? 0),
-    }
+/** 把 Capy 的 usage 映射成 Cuko 契约字段；Capy 没报就返回 null，不做估算。 */
+export function mapUsage(capyUsage) {
+  if (!capyUsage || !Number.isFinite(capyUsage.inputTokens)) return null
+  const input = capyUsage.inputTokens
+  const output = capyUsage.outputTokens ?? 0
+  return {
+    input_tokens: input,
+    output_tokens: output,
+    total_tokens: capyUsage.totalTokens ?? input + output,
   }
-  const count = (s) => {
-    const cjk = (s.match(/[\u4e00-\u9fff]/g) ?? []).length
-    return cjk + Math.ceil((s.length - cjk) / 4)
-  }
-  const i = count(input)
-  const o = count(output)
-  return { input_tokens: i, output_tokens: o, total_tokens: i + o }
 }
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms))
 }
+
